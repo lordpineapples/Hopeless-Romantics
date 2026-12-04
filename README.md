@@ -41,7 +41,7 @@ Modeled with the community warmth, card layouts, and rating systems of *MyDramaL
 
 ### 6. User Profiles & Custom Lists
 - Upload local files or paste URLs for **Avatar** and **Banner Background**, plus insert uploaded images/GIFs directly into **Biographies**.
-- **Spotify-Style Custom Lists / Playlists**: Create, name, customize covers, add/remove movies & TV shows anytime, and toggle **🌐 Public** (visible to visitors) or **🔒 Private** (visible only to you).
+- **Spotify-Style Custom Lists / Playlists**: Create, name, customize covers, add/remove movies & TV shows anytime, and toggle **🌐 Public** (visible to visitors) or ** Private** (visible only to you).
 - **Watchlist Tabs**: *To Be Watched*, *Currently Watching*, *Completed*, *Dropped*, plus Authored Pitches and Blocked Users.
 
 ### 7. Role-Based Access Control (Admin & Moderator Dashboard)
