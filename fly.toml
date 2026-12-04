@@ -1,0 +1,31 @@
+# fly.toml app configuration file generated for hopeless-romantics-club on 2026-12-03T23:37:45-05:00
+#
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
+#
+
+app = 'hopeless-romantics-club'
+primary_region = 'iad'
+
+[build]
+
+[env]
+  PORT = '8080'
+  DB_PATH = '/app/data/hplr.db'
+  UPLOAD_DIR = '/app/data/uploads'
+
+[[mounts]]
+  source = 'hplr_data'
+  destination = '/app/data'
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = 'stop'
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ['app']
+
+[[vm]]
+  memory = '1gb'
+  cpu_kind = 'shared'
+  cpus = 1

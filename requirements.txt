@@ -1,0 +1,2 @@
+# Hopeless Romantics Club (HPLR) uses Python 3 standard library only (http.server, sqlite3, email, hashlib, secrets, json).
+# No external pip packages required.
