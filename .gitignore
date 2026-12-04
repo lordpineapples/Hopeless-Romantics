@@ -2,8 +2,10 @@ __pycache__/
 *.py[cod]
 .DS_Store
 *.zip
+.venv/
 data/*.db
 data/*.db-*
+data/.hplr_keys.json
 backend/*.db
 public/uploads/*
 .fly/

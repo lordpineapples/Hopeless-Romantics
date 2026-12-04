@@ -12,7 +12,11 @@ import subprocess
 import uuid
 import email.parser
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from db import get_db, hash_password, verify_password, init_db, seed_db, compute_zodiac_sign
+from db import (
+    get_db, hash_password, verify_password, needs_password_rehash,
+    init_db, seed_db, compute_zodiac_sign,
+    hash_email_lookup, encrypt_pii, decrypt_pii, hash_session_token
+)
 
 PORT = 8080
 PUBLIC_DIR = os.path.join(os.path.dirname(__file__), "..", "public")
@@ -83,13 +87,14 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
         token = self.get_auth_token()
         if not token:
             return None
+        hashed_tok = hash_session_token(token)
         conn = get_db()
         cur = conn.cursor()
         cur.execute("""
             SELECT u.* FROM users u
             JOIN sessions s ON u.id = s.user_id
-            WHERE s.token = ? AND u.is_banned = 0
-        """, (token,))
+            WHERE (s.token = ? OR s.token = ?) AND u.is_banned = 0
+        """, (hashed_tok, token))
         user = cur.fetchone()
         conn.close()
         return dict(user) if user else None
@@ -123,7 +128,7 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
             "username": u["username"],
             "display_name": u["display_name"],
             "role": u["role"],
-            "email": u.get("email") or "",
+            "email": decrypt_pii(u.get("email_encrypted") or "") or (u.get("email") or ""),
             "auth_provider": u.get("auth_provider") or "email",
             "avatar_url": u.get("avatar_url") or "",
             "banner_url": u.get("banner_url") or "",
@@ -1242,7 +1247,8 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                     self.send_error_json(pw_err)
                     return
 
-                cur.execute("SELECT id FROM users WHERE email != '' AND LOWER(email) = LOWER(?)", (email,))
+                email_hash = hash_email_lookup(email)
+                cur.execute("SELECT id FROM users WHERE email_hash = ? OR (email != '' AND LOWER(email) = LOWER(?))", (email_hash, email))
                 if cur.fetchone():
                     self.send_error_json("An account with this email already exists")
                     return
@@ -1254,13 +1260,13 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
 
                 h, s = hash_password(password)
                 cur.execute("""
-                    INSERT INTO users (username, password_hash, salt, display_name, role, email, auth_provider)
-                    VALUES (?, ?, ?, ?, 'user', ?, 'email')
-                """, (username, h, s, display_name, email))
+                    INSERT INTO users (username, password_hash, salt, display_name, role, email, email_hash, email_encrypted, auth_provider)
+                    VALUES (?, ?, ?, ?, 'user', '', ?, ?, 'email')
+                """, (username, h, s, display_name, email_hash, encrypt_pii(email)))
                 user_id = cur.lastrowid
 
                 token = secrets.token_hex(24)
-                cur.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (token, user_id))
+                cur.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (hash_session_token(token), user_id))
                 conn.commit()
 
                 cur.execute("SELECT * FROM users WHERE id = ?", (user_id,))
@@ -1280,9 +1286,10 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                     self.send_error_json("Email/username and password are required", 400)
                     return
 
+                id_email_hash = hash_email_lookup(identifier) if "@" in identifier else ""
                 cur.execute(
-                    "SELECT * FROM users WHERE username = ? OR (email != '' AND LOWER(email) = LOWER(?))",
-                    (identifier, identifier)
+                    "SELECT * FROM users WHERE username = ? OR (email_hash != '' AND email_hash = ?) OR (email != '' AND LOWER(email) = LOWER(?))",
+                    (identifier, id_email_hash, identifier)
                 )
                 row = cur.fetchone()
                 if not row or not verify_password(password, row["password_hash"], row["salt"]):
@@ -1293,8 +1300,12 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                     self.send_error_json(f"Account suspended: {row['ban_reason'] or 'Violated community guidelines'}", 403)
                     return
 
+                if needs_password_rehash(row["password_hash"]):
+                    new_h, new_s = hash_password(password)
+                    cur.execute("UPDATE users SET password_hash = ?, salt = ? WHERE id = ?", (new_h, new_s, row["id"]))
+
                 token = secrets.token_hex(24)
-                cur.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (token, row["id"]))
+                cur.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (hash_session_token(token), row["id"]))
                 conn.commit()
 
                 self.send_json({
@@ -1338,6 +1349,7 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                     self.send_error_json("Valid account email is required")
                     return
 
+                email_hash = hash_email_lookup(email)
                 row = None
                 if provider_subject:
                     cur.execute(
@@ -1346,7 +1358,10 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                     )
                     row = cur.fetchone()
                 if not row:
-                    cur.execute("SELECT * FROM users WHERE email != '' AND LOWER(email) = LOWER(?)", (email,))
+                    cur.execute(
+                        "SELECT * FROM users WHERE email_hash = ? OR (email != '' AND LOWER(email) = LOWER(?))",
+                        (email_hash, email)
+                    )
                     row = cur.fetchone()
 
                 is_new = False
@@ -1378,15 +1393,15 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                     rand_pw = secrets.token_hex(24) + "!1"
                     h, s = hash_password(rand_pw)
                     cur.execute("""
-                        INSERT INTO users (username, password_hash, salt, display_name, role, email, avatar_url, auth_provider, provider_subject)
-                        VALUES (?, ?, ?, ?, 'user', ?, ?, ?, ?)
-                    """, (candidate, h, s, final_display, email, avatar_url, provider, provider_subject))
+                        INSERT INTO users (username, password_hash, salt, display_name, role, email, email_hash, email_encrypted, avatar_url, auth_provider, provider_subject)
+                        VALUES (?, ?, ?, ?, 'user', '', ?, ?, ?, ?, ?)
+                    """, (candidate, h, s, final_display, email_hash, encrypt_pii(email), avatar_url, provider, provider_subject))
                     user_id = cur.lastrowid
                     cur.execute("SELECT * FROM users WHERE id = ?", (user_id,))
                     row = cur.fetchone()
 
                 token = secrets.token_hex(24)
-                cur.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (token, row["id"]))
+                cur.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (hash_session_token(token), row["id"]))
                 conn.commit()
                 self.send_json({
                     "token": token,
@@ -1399,7 +1414,7 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
             if path == "/api/auth/logout":
                 token = self.get_auth_token()
                 if token:
-                    cur.execute("DELETE FROM sessions WHERE token = ?", (token,))
+                    cur.execute("DELETE FROM sessions WHERE token = ? OR token = ?", (hash_session_token(token), token))
                     conn.commit()
                 self.send_json({"success": True})
                 return
@@ -2279,7 +2294,8 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                 section = body.get("section", "all")
                 new_username = user["username"]
                 new_display_name = user["display_name"]
-                new_email = user.get("email") or ""
+                new_email_hash = user.get("email_hash") or ""
+                new_email_enc = user.get("email_encrypted") or ""
                 new_zodiac = user.get("zodiac_sign") or ""
                 new_notif_enabled = 1 if user.get("notifications_enabled", 1) else 0
                 new_notif_likes = 1 if user.get("notif_likes", 1) else 0
@@ -2308,7 +2324,14 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                         if req_email and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", req_email):
                             self.send_error_json("Please enter a valid email address")
                             return
-                        new_email = req_email
+                        cand_hash = hash_email_lookup(req_email)
+                        if cand_hash:
+                            cur.execute("SELECT id FROM users WHERE email_hash = ? AND id != ?", (cand_hash, user["id"]))
+                            if cur.fetchone():
+                                self.send_error_json("An account with this email already exists")
+                                return
+                        new_email_hash = cand_hash
+                        new_email_enc = encrypt_pii(req_email)
 
                 if section in ("general", "all"):
                     if "private_profile" in body:
@@ -2330,13 +2353,13 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
 
                 cur.execute("""
                     UPDATE users
-                    SET username = ?, display_name = ?, email = ?, zodiac_sign = ?,
+                    SET username = ?, display_name = ?, email = '', email_hash = ?, email_encrypted = ?, zodiac_sign = ?,
                         notifications_enabled = ?, notif_likes = ?, notif_comments = ?,
                         notif_messages = ?, notif_mentions = ?,
                         private_profile = ?, show_online_status = ?
                     WHERE id = ?
                 """, (
-                    new_username, new_display_name, new_email, new_zodiac,
+                    new_username, new_display_name, new_email_hash, new_email_enc, new_zodiac,
                     new_notif_enabled, new_notif_likes, new_notif_comments,
                     new_notif_messages, new_notif_mentions,
                     new_private_profile, new_show_online, user["id"]
@@ -2364,8 +2387,14 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                     if new_email and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", new_email):
                         self.send_error_json("Please enter a valid email address")
                         return
-                    updates.append("email = ?")
-                    params.append(new_email)
+                    cand_hash = hash_email_lookup(new_email)
+                    if cand_hash:
+                        cur.execute("SELECT id FROM users WHERE email_hash = ? AND id != ?", (cand_hash, user["id"]))
+                        if cur.fetchone():
+                            self.send_error_json("An account with this email already exists")
+                            return
+                    updates.extend(["email = ''", "email_hash = ?", "email_encrypted = ?"])
+                    params.extend([cand_hash, encrypt_pii(new_email)])
 
                 new_pw = body.get("new_password", "")
                 if new_pw:

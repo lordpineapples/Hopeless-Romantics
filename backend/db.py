@@ -1,8 +1,25 @@
 import sqlite3
 import os
 import hashlib
+import hmac
+import base64
 import secrets
 import json
+
+try:
+    from argon2 import PasswordHasher
+    from argon2.exceptions import VerifyMismatchError, InvalidHashError
+    _ARGON2_HASHER = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
+except ImportError:
+    _ARGON2_HASHER = None
+    VerifyMismatchError = Exception
+    InvalidHashError = Exception
+
+try:
+    from cryptography.fernet import Fernet, InvalidToken
+except ImportError:
+    Fernet = None
+    InvalidToken = Exception
 
 DB_PATH = os.environ.get("DB_PATH") or os.path.join(os.path.dirname(__file__), "..", "data", "hplr.db")
 
@@ -61,20 +78,159 @@ def get_db():
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
 
+def _get_crypto_keys() -> tuple[bytes, bytes]:
+    """Load PII HMAC & Fernet keys from env vars, or persist per-instance keys beside DB_PATH."""
+    hash_secret_env = os.environ.get("PII_HASH_SECRET", "").strip()
+    enc_key_env = os.environ.get("PII_ENCRYPTION_KEY", "").strip()
+
+    if hash_secret_env and enc_key_env:
+        hash_secret = hash_secret_env.encode("utf-8")
+        try:
+            # Accept either a standard 44-char Fernet key or derive one safely
+            if Fernet:
+                Fernet(enc_key_env.encode("utf-8"))
+            enc_key = enc_key_env.encode("utf-8")
+        except Exception:
+            enc_key = base64.urlsafe_b64encode(hashlib.sha256(enc_key_env.encode("utf-8")).digest())
+        return hash_secret, enc_key
+
+    key_dir = os.path.dirname(os.path.abspath(DB_PATH))
+    os.makedirs(key_dir, exist_ok=True)
+    key_file = os.path.join(key_dir, ".hplr_keys.json")
+    stored = {}
+    if os.path.exists(key_file):
+        try:
+            with open(key_file, "r", encoding="utf-8") as f:
+                stored = json.load(f)
+        except Exception:
+            stored = {}
+
+    changed = False
+    if not hash_secret_env:
+        if not stored.get("pii_hash_secret"):
+            stored["pii_hash_secret"] = secrets.token_hex(32)
+            changed = True
+        hash_secret_env = stored["pii_hash_secret"]
+
+    if not enc_key_env:
+        if not stored.get("pii_encryption_key"):
+            raw_key = Fernet.generate_key().decode("utf-8") if Fernet else base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("utf-8")
+            stored["pii_encryption_key"] = raw_key
+            changed = True
+        enc_key_env = stored["pii_encryption_key"]
+
+    if changed:
+        try:
+            with open(key_file, "w", encoding="utf-8") as f:
+                json.dump(stored, f)
+            os.chmod(key_file, 0o600)
+        except Exception:
+            pass
+
+    hash_secret = hash_secret_env.encode("utf-8")
+    try:
+        if Fernet:
+            Fernet(enc_key_env.encode("utf-8"))
+        enc_key = enc_key_env.encode("utf-8")
+    except Exception:
+        enc_key = base64.urlsafe_b64encode(hashlib.sha256(enc_key_env.encode("utf-8")).digest())
+    return hash_secret, enc_key
+
+def hash_email_lookup(email: str) -> str:
+    """Return a keyed HMAC-SHA256 blind index for exact email lookups without storing plaintext."""
+    clean = (email or "").strip().lower()
+    if not clean:
+        return ""
+    hash_secret, _ = _get_crypto_keys()
+    return hmac.new(hash_secret, clean.encode("utf-8"), hashlib.sha256).hexdigest()
+
+def encrypt_pii(value: str) -> str:
+    """Encrypt reversible PII (like email) at rest with Fernet (AES-CBC + HMAC-SHA256)."""
+    clean = (value or "").strip()
+    if not clean:
+        return ""
+    if Fernet is None:
+        return clean
+    _, enc_key = _get_crypto_keys()
+    return "fernet:" + Fernet(enc_key).encrypt(clean.encode("utf-8")).decode("utf-8")
+
+def decrypt_pii(token: str) -> str:
+    """Decrypt stored PII ciphertext for authorized owner views."""
+    val = (token or "").strip()
+    if not val:
+        return ""
+    if val.startswith("fernet:"):
+        if Fernet is None:
+            return ""
+        _, enc_key = _get_crypto_keys()
+        try:
+            return Fernet(enc_key).decrypt(val[7:].encode("utf-8")).decode("utf-8")
+        except Exception:
+            return ""
+    return val
+
+def hash_session_token(raw_token: str) -> str:
+    """One-way SHA-256 hash for bearer session tokens stored in SQLite."""
+    tok = (raw_token or "").strip()
+    return hashlib.sha256(tok.encode("utf-8")).hexdigest() if tok else ""
+
 def hash_password(password: str, salt: str = None) -> tuple[str, str]:
+    if _ARGON2_HASHER is not None and salt is None:
+        return _ARGON2_HASHER.hash(password), "argon2id"
     if not salt:
         salt = secrets.token_hex(16)
+    iterations = 600000
     hashed = hashlib.pbkdf2_hmac(
         'sha256',
         password.encode('utf-8'),
         salt.encode('utf-8'),
-        100000
+        iterations
     ).hex()
-    return hashed, salt
+    return f"pbkdf2_sha256${iterations}${hashed}", salt
 
 def verify_password(password: str, hashed: str, salt: str) -> bool:
-    test_hash, _ = hash_password(password, salt)
-    return test_hash == hashed
+    if not hashed:
+        return False
+    if hashed.startswith("$argon2"):
+        if _ARGON2_HASHER is None:
+            return False
+        try:
+            return _ARGON2_HASHER.verify(hashed, password)
+        except (VerifyMismatchError, InvalidHashError, Exception):
+            return False
+    if hashed.startswith("pbkdf2_sha256$"):
+        try:
+            _, iters_str, expected_hex = hashed.split("$", 2)
+            iters = int(iters_str)
+        except ValueError:
+            return False
+        test_hex = hashlib.pbkdf2_hmac(
+            'sha256',
+            password.encode('utf-8'),
+            (salt or "").encode('utf-8'),
+            iters
+        ).hex()
+        return hmac.compare_digest(test_hex, expected_hex)
+    # Legacy 100,000-iteration PBKDF2 hash
+    legacy_hex = hashlib.pbkdf2_hmac(
+        'sha256',
+        password.encode('utf-8'),
+        (salt or "").encode('utf-8'),
+        100000
+    ).hex()
+    return hmac.compare_digest(legacy_hex, hashed)
+
+def needs_password_rehash(hashed: str) -> bool:
+    if not hashed:
+        return True
+    if _ARGON2_HASHER is not None:
+        if not hashed.startswith("$argon2"):
+            return True
+        try:
+            return _ARGON2_HASHER.check_needs_rehash(hashed)
+        except Exception:
+            return True
+    return not hashed.startswith("pbkdf2_sha256$600000$")
 
 def init_db():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
@@ -394,10 +550,33 @@ def init_db():
         ("bio_bg_color", "TEXT DEFAULT ''"),
         ("auth_provider", "TEXT DEFAULT 'email'"),
         ("provider_subject", "TEXT DEFAULT ''"),
+        ("email_hash", "TEXT DEFAULT ''"),
+        ("email_encrypted", "TEXT DEFAULT ''"),
     ]
     for col_name, col_def in user_migrations:
         if col_name not in existing_user_cols:
             cur.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
+
+    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_hash ON users(email_hash) WHERE email_hash != ''")
+
+    # Migrate any existing plaintext emails into blind-index email_hash + encrypted email_encrypted
+    cur.execute("SELECT id, email, email_hash, email_encrypted FROM users")
+    for uid, plain_em, cur_eh, cur_ee in cur.fetchall():
+        plain_em = (plain_em or "").strip()
+        if plain_em:
+            new_eh = cur_eh or hash_email_lookup(plain_em)
+            new_ee = cur_ee or encrypt_pii(plain_em)
+            cur.execute(
+                "UPDATE users SET email_hash = ?, email_encrypted = ?, email = '' WHERE id = ?",
+                (new_eh, new_ee, uid)
+            )
+
+    # Hash any legacy raw session tokens stored in sessions table
+    cur.execute("SELECT token FROM sessions WHERE LENGTH(token) != 64")
+    for (raw_tok,) in cur.fetchall():
+        hashed_tok = hash_session_token(raw_tok)
+        if hashed_tok:
+            cur.execute("UPDATE OR IGNORE sessions SET token = ? WHERE token = ?", (hashed_tok, raw_tok))
 
     # Safe column migrations for actors full birthday + star sign
     cur.execute("PRAGMA table_info(actors)")
@@ -454,16 +633,18 @@ def init_db():
                 cur.execute(f"UPDATE {tbl} SET {col} = ? WHERE id = ?", (new_val, r_id))
 
     # Ensure dedicated owner admin account exists on existing databases
-    cur.execute("SELECT id FROM users WHERE username = 'hplr_admin' OR LOWER(email) = 'owner@hopelessromantics.club'")
+    owner_email = "owner@hopelessromantics.club"
+    owner_eh = hash_email_lookup(owner_email)
+    cur.execute("SELECT id FROM users WHERE username = 'hplr_admin' OR email_hash = ? OR LOWER(email) = ?", (owner_eh, owner_email))
     if not cur.fetchone():
         cur.execute("SELECT COUNT(*) FROM users")
         if cur.fetchone()[0] > 0:
             ah, asalt = hash_password("HplrAdmin!2026")
             cur.execute("""
-                INSERT INTO users (username, password_hash, salt, display_name, role, email, avatar_url, banner_url, bio, auth_provider)
-                VALUES (?, ?, ?, ?, 'admin', ?, ?, ?, ?, 'email')
+                INSERT INTO users (username, password_hash, salt, display_name, role, email, email_hash, email_encrypted, avatar_url, banner_url, bio, auth_provider)
+                VALUES (?, ?, ?, ?, 'admin', '', ?, ?, ?, ?, ?, 'email')
             """, (
-                "hplr_admin", ah, asalt, "Site Administrator", "owner@hopelessromantics.club",
+                "hplr_admin", ah, asalt, "Site Administrator", owner_eh, encrypt_pii(owner_email),
                 "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80",
                 "https://images.unsplash.com/photo-1518199266791-5375a83190b7?auto=format&fit=crop&w=1200&q=80",
                 "Hopeless Romantics Club Administrator. \u2654 \u2665\ufe0e"
@@ -521,9 +702,9 @@ def seed_db():
     for username, pwd, dname, role, email, avatar, banner, bio in users_data:
         h, s = hash_password(pwd)
         cur.execute("""
-            INSERT INTO users (username, password_hash, salt, display_name, role, email, avatar_url, banner_url, bio, auth_provider)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'email')
-        """, (username, h, s, dname, role, email, avatar, banner, bio))
+            INSERT INTO users (username, password_hash, salt, display_name, role, email, email_hash, email_encrypted, avatar_url, banner_url, bio, auth_provider)
+            VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, 'email')
+        """, (username, h, s, dname, role, hash_email_lookup(email), encrypt_pii(email), avatar, banner, bio))
         user_ids[username] = cur.lastrowid
 
     # 2. Discussion Boards / Categories

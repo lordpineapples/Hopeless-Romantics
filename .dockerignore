@@ -2,8 +2,10 @@ __pycache__/
 *.pyc
 .DS_Store
 .git/
+.venv/
 data/*.db
 data/*.db-*
+data/.hplr_keys.json
 backend/*.db
 public/uploads/*
 !public/uploads/.gitkeep

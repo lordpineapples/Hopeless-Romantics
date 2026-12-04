@@ -1,2 +1,5 @@
-# Hopeless Romantics Club (HPLR) uses Python 3 standard library only (http.server, sqlite3, email, hashlib, secrets, json).
-# No external pip packages required.
+argon2-cffi==25.1.0
+argon2-cffi-bindings==26.2.0
+cffi==2.1.1
+cryptography==51.0.1
+pycparser==3.12
