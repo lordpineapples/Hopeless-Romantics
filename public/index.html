@@ -1270,6 +1270,41 @@
     </div>
   </aside>
 
+  <!-- Global Edit Post / Comment Modal -->
+  <dialog id="modal-edit-content" class="custom-modal" style="max-width: 560px;">
+    <div class="modal-header">
+      <h3 id="edit-content-modal-title" class="modal-title">&#x270E; Edit</h3>
+      <button class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-edit-content')">✕</button>
+    </div>
+    <div class="modal-body">
+      <form onsubmit="app.submitEditContent(event)">
+        <div class="form-group" id="edit-content-title-group" style="display: none;">
+          <label class="form-label" id="edit-content-title-label">Title *</label>
+          <input type="text" id="edit-content-title" class="form-control" placeholder="Title...">
+        </div>
+        <div class="form-group" id="edit-content-tagline-group" style="display: none;">
+          <label class="form-label">Tagline</label>
+          <input type="text" id="edit-content-tagline" class="form-control" placeholder="Romantic hook / tagline...">
+        </div>
+        <div class="form-group">
+          <label class="form-label" id="edit-content-body-label">Content *</label>
+          <textarea id="edit-content-textarea" class="form-control" data-mentions="true" style="min-height: 130px;" required></textarea>
+        </div>
+        <div class="form-group" id="edit-content-image-group" style="display: none;">
+          <label class="form-label">Attached Image / GIF URL (Optional)</label>
+          <div class="upload-input-group">
+            <input type="text" id="edit-content-image" class="form-control" placeholder="https://... or upload image">
+            <label class="upload-btn-label">&#x2295; Upload<input type="file" accept="image/*,.heif,.heic,.jpeg,.jpg,.png,.gif,.webp" style="display:none;" onchange="app.uploadImageIntoInput(this, 'edit-content-image')"></label>
+          </div>
+        </div>
+        <div style="display: flex; gap: 0.6rem; margin-top: 1rem;">
+          <button type="submit" class="btn btn-primary" style="flex: 1;">Save Changes ✓</button>
+          <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-edit-content')">Cancel</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
   <!-- Global @Mention Autocomplete Popup -->
   <div id="mention-popup" class="mention-popup"></div>
 

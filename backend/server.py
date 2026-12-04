@@ -2580,6 +2580,133 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_json({"success": True})
                 return
 
+            # 6. /api/feed/<id> (Author edit feed post)
+            m_put_feed = re.match(r"^/api/feed/(\d+)$", path)
+            if m_put_feed:
+                if not user:
+                    self.send_error_json("Unauthorized", 401)
+                    return
+                p_id = int(m_put_feed.group(1))
+                cur.execute("SELECT author_id, image_url FROM feed_posts WHERE id = ?", (p_id,))
+                row = cur.fetchone()
+                if not row:
+                    self.send_error_json("Post not found", 404)
+                    return
+                if row["author_id"] != user["id"]:
+                    self.send_error_json("Only the author can edit this post", 403)
+                    return
+                content = body.get("content", "").strip()
+                if not content:
+                    self.send_error_json("Post content cannot be empty")
+                    return
+                image_url = body["image_url"].strip() if "image_url" in body else (row["image_url"] or "")
+                cur.execute("""
+                    UPDATE feed_posts
+                    SET content = ?, image_url = ?, is_edited = 1, edited_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                """, (content, image_url, p_id))
+                self.notify_mentions(conn, content, user, "feed_post", p_id, "their post")
+                conn.commit()
+                self.send_json({"success": True, "is_edited": True})
+                return
+
+            # 7. /api/threads/<id> (Author edit discussion thread)
+            m_put_thread = re.match(r"^/api/threads/(\d+)$", path)
+            if m_put_thread:
+                if not user:
+                    self.send_error_json("Unauthorized", 401)
+                    return
+                t_id = int(m_put_thread.group(1))
+                cur.execute("SELECT author_id FROM forum_threads WHERE id = ?", (t_id,))
+                row = cur.fetchone()
+                if not row:
+                    self.send_error_json("Thread not found", 404)
+                    return
+                if row["author_id"] != user["id"]:
+                    self.send_error_json("Only the author can edit this thread", 403)
+                    return
+                title = body.get("title", "").strip()
+                content = body.get("content", "").strip()
+                if not title or not content:
+                    self.send_error_json("Title and content are required")
+                    return
+                cur.execute("""
+                    UPDATE forum_threads
+                    SET title = ?, content = ?, is_edited = 1, edited_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                """, (title, content, t_id))
+                self.notify_mentions(conn, f"{title} {content}", user, "thread", t_id, f"discussion '{title}'")
+                conn.commit()
+                self.send_json({"success": True, "is_edited": True})
+                return
+
+            # 8. /api/pitches/<id> (Author edit pitch post)
+            m_put_pitch = re.match(r"^/api/pitches/(\d+)$", path)
+            if m_put_pitch:
+                if not user:
+                    self.send_error_json("Unauthorized", 401)
+                    return
+                p_id = int(m_put_pitch.group(1))
+                cur.execute("SELECT * FROM custom_pitches WHERE id = ?", (p_id,))
+                row = cur.fetchone()
+                if not row:
+                    self.send_error_json("Pitch not found", 404)
+                    return
+                if row["author_id"] != user["id"]:
+                    self.send_error_json("Only the author can edit this pitch", 403)
+                    return
+                title = body.get("title", row["title"]).strip()
+                synopsis = body.get("synopsis", row["synopsis"]).strip()
+                tagline = body.get("tagline", row["tagline"] or "").strip()
+                if not title or not synopsis:
+                    self.send_error_json("Title and synopsis are required")
+                    return
+                cur.execute("""
+                    UPDATE custom_pitches
+                    SET title = ?, tagline = ?, synopsis = ?, is_edited = 1, edited_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                """, (title, tagline, synopsis, p_id))
+                self.notify_mentions(conn, f"{tagline} {synopsis}", user, "pitch", p_id, f"rom-com pitch '{title}'")
+                conn.commit()
+                self.send_json({"success": True, "is_edited": True})
+                return
+
+            # 9. Shared author-edit handler for all 5 comment tables
+            edit_comment_map = [
+                (r"^/api/comments/(\d+)$", "thread_comments", "thread_id", "thread", "a discussion reply"),
+                (r"^/api/feed_comments/(\d+)$", "feed_post_comments", "post_id", "feed_post", "a post comment"),
+                (r"^/api/pitch_comments/(\d+)$", "pitch_comments", "pitch_id", "pitch", "a pitch comment"),
+                (r"^/api/media_comments/(\d+)$", "media_comments", "media_id", "media", "a title comment"),
+                (r"^/api/actor_comments/(\d+)$", "actor_comments", "actor_id", "actor", "an actor comment"),
+            ]
+            for pattern, table, parent_col, target_type, label in edit_comment_map:
+                m_ec = re.match(pattern, path)
+                if m_ec:
+                    if not user:
+                        self.send_error_json("Unauthorized", 401)
+                        return
+                    cid = int(m_ec.group(1))
+                    cur.execute(f"SELECT author_id, {parent_col} FROM {table} WHERE id = ?", (cid,))
+                    row = cur.fetchone()
+                    if not row:
+                        self.send_error_json("Comment not found", 404)
+                        return
+                    if row["author_id"] != user["id"]:
+                        self.send_error_json("Only the author can edit this comment", 403)
+                        return
+                    content = body.get("content", "").strip()
+                    if not content:
+                        self.send_error_json("Comment cannot be empty")
+                        return
+                    cur.execute(
+                        f"UPDATE {table} SET content = ?, is_edited = 1, edited_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        (content, cid)
+                    )
+                    self.notify_mentions(conn, content, user, target_type, row[parent_col], label)
+                    conn.commit()
+                    self.send_json({"success": True, "is_edited": True})
+                    return
+
             self.send_error_json("Not found", 404)
         finally:
             conn.close()

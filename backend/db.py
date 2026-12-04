@@ -578,6 +578,20 @@ def init_db():
         if hashed_tok:
             cur.execute("UPDATE OR IGNORE sessions SET token = ? WHERE token = ?", (hashed_tok, raw_tok))
 
+    # Safe column migrations for edited posts & comments tracking
+    editable_tables = (
+        "feed_posts", "forum_threads", "custom_pitches",
+        "feed_post_comments", "thread_comments", "pitch_comments",
+        "media_comments", "actor_comments",
+    )
+    for tbl in editable_tables:
+        cur.execute(f"PRAGMA table_info({tbl})")
+        cols = {row[1] for row in cur.fetchall()}
+        if "is_edited" not in cols:
+            cur.execute(f"ALTER TABLE {tbl} ADD COLUMN is_edited INTEGER DEFAULT 0")
+        if "edited_at" not in cols:
+            cur.execute(f"ALTER TABLE {tbl} ADD COLUMN edited_at TIMESTAMP DEFAULT NULL")
+
     # Safe column migrations for actors full birthday + star sign
     cur.execute("PRAGMA table_info(actors)")
     existing_actor_cols = {row[1] for row in cur.fetchall()}

@@ -10,6 +10,8 @@ class HPLRApp {
     this.token = localStorage.getItem('hplr_token') || null;
     this.currentUser = null;
     this.currentView = 'feed';
+    this._editableCache = {};
+    this._editingTarget = null;
 
     // Catalog state
     this.catalogItems = [];
@@ -588,6 +590,118 @@ class HPLRApp {
     }
   }
 
+  renderEditedTagHtml(item) {
+    if (!item || !item.is_edited) return '';
+    const tip = item.edited_at ? `Edited ${new Date(item.edited_at).toLocaleString()}` : 'Edited';
+    return `<span class="edited-badge" title="${this.escapeHtml(tip)}">Edited</span>`;
+  }
+
+  registerEditableItem(kind, id, data) {
+    this._editableCache[`${kind}:${id}`] = { kind, id, ...data };
+  }
+
+  openEditContentModal(kind, id) {
+    if (!this.currentUser) {
+      this.openAuthModal('login');
+      return;
+    }
+    const item = this._editableCache[`${kind}:${id}`];
+    if (!item) return;
+    this._editingTarget = item;
+
+    const modal = document.getElementById('modal-edit-content');
+    const titleHeader = document.getElementById('edit-content-modal-title');
+    const titleGroup = document.getElementById('edit-content-title-group');
+    const titleInput = document.getElementById('edit-content-title');
+    const taglineGroup = document.getElementById('edit-content-tagline-group');
+    const taglineInput = document.getElementById('edit-content-tagline');
+    const bodyLabel = document.getElementById('edit-content-body-label');
+    const textarea = document.getElementById('edit-content-textarea');
+    const imgGroup = document.getElementById('edit-content-image-group');
+    const imgInput = document.getElementById('edit-content-image');
+
+    const labelMap = {
+      feed_post: '✎ Edit Post',
+      thread: '✎ Edit Discussion Thread',
+      pitch: '✎ Edit Rom-Com Pitch',
+      feed_comment: '✎ Edit Comment',
+      thread_comment: '✎ Edit Reply',
+      pitch_comment: '✎ Edit Feedback Comment',
+      media_comment: '✎ Edit Comment',
+      actor_comment: '✎ Edit Fan Comment'
+    };
+    titleHeader.innerText = labelMap[kind] || '✎ Edit';
+
+    const showTitle = kind === 'thread' || kind === 'pitch';
+    titleGroup.style.display = showTitle ? 'block' : 'none';
+    titleInput.required = showTitle;
+    titleInput.value = item.title || '';
+
+    const showTagline = kind === 'pitch';
+    taglineGroup.style.display = showTagline ? 'block' : 'none';
+    taglineInput.value = item.tagline || '';
+
+    const showImg = kind === 'feed_post';
+    imgGroup.style.display = showImg ? 'block' : 'none';
+    imgInput.value = item.image_url || '';
+
+    bodyLabel.innerText = kind === 'pitch' ? 'Synopsis *' : 'Content *';
+    textarea.value = item.content || '';
+    modal.showModal();
+  }
+
+  async submitEditContent(e) {
+    e.preventDefault();
+    const t = this._editingTarget;
+    if (!t) return;
+
+    const content = document.getElementById('edit-content-textarea').value.trim();
+    const title = document.getElementById('edit-content-title').value.trim();
+    const tagline = document.getElementById('edit-content-tagline').value.trim();
+    const image_url = document.getElementById('edit-content-image').value.trim();
+    if (!content) return alert('Content cannot be empty.');
+
+    const routeMap = {
+      feed_post: { url: `/feed/${t.id}`, body: { content, image_url } },
+      thread: { url: `/threads/${t.id}`, body: { title, content } },
+      pitch: { url: `/pitches/${t.id}`, body: { title, tagline, synopsis: content } },
+      feed_comment: { url: `/feed_comments/${t.id}`, body: { content } },
+      thread_comment: { url: `/comments/${t.id}`, body: { content } },
+      pitch_comment: { url: `/pitch_comments/${t.id}`, body: { content } },
+      media_comment: { url: `/media_comments/${t.id}`, body: { content } },
+      actor_comment: { url: `/actor_comments/${t.id}`, body: { content } },
+    };
+    const cfg = routeMap[t.kind];
+    if (!cfg) return;
+
+    try {
+      await this.request(cfg.url, { method: 'PUT', body: cfg.body });
+      this.closeModal('modal-edit-content');
+      this.showToast('Updated! ✓');
+
+      if (t.kind === 'feed_post' || t.kind === 'feed_comment') {
+        await this.loadFeed();
+      } else if (t.kind === 'thread') {
+        await this.openThreadDetail(t.id);
+      } else if (t.kind === 'thread_comment') {
+        await this.openThreadDetail(t.parentId);
+      } else if (t.kind === 'media_comment') {
+        await this.showMediaDetail(t.parentId);
+      } else if (t.kind === 'actor_comment') {
+        await this.showActorDetail(t.parentId);
+      } else if (t.kind === 'pitch') {
+        if (document.getElementById('modal-media-detail').open) {
+          await this.viewPitchDetail(t.id);
+        }
+        await this.loadPitches(this.pitchesSort);
+      } else if (t.kind === 'pitch_comment') {
+        await this.viewPitchDetail(t.parentId);
+      }
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
   formatRichBioHtml(raw) {
     if (!raw) return '<span style="color: var(--text-dim); font-style: italic;">No bio written yet.</span>';
     const hasHtml = /<(?:b|strong|i|em|u|s|strike|h[1-6]|p|div|ul|ol|li|blockquote|font|span|br|img)\b/i.test(raw);
@@ -1078,9 +1192,16 @@ class HPLRApp {
       ? `<span class="role-badge moderator">♜ Mod</span>`
       : '';
 
-    const canDelete = this.currentUser && (this.currentUser.id === p.author_id || this.currentUser.role === 'admin' || this.currentUser.role === 'moderator');
-    const deleteBtn = canDelete ? `
-      <button class="action-btn" style="color: var(--text-danger); font-size: 0.78rem;" onclick="app.deleteFeedPost(${p.id})">✕ Delete</button>
+    const isAuthor = this.currentUser && this.currentUser.id === p.author_id;
+    const canDelete = this.currentUser && (isAuthor || this.currentUser.role === 'admin' || this.currentUser.role === 'moderator');
+    if (isAuthor) {
+      this.registerEditableItem('feed_post', p.id, { content: p.content, image_url: p.image_url || '' });
+    }
+    const postActionBtns = (isAuthor || canDelete) ? `
+      <div style="display: flex; align-items: center; gap: 0.4rem;">
+        ${isAuthor ? `<button class="action-btn" style="color: var(--pink-soft); font-size: 0.78rem;" onclick="app.openEditContentModal('feed_post', ${p.id})">✎ Edit</button>` : ''}
+        ${canDelete ? `<button class="action-btn" style="color: var(--text-danger); font-size: 0.78rem;" onclick="app.deleteFeedPost(${p.id})">✕ Delete</button>` : ''}
+      </div>
     ` : '';
 
     const mediaTag = p.media_title ? `
@@ -1094,14 +1215,22 @@ class HPLRApp {
     ` : '';
 
     const commentsList = (p.comments || []).map(c => {
-      const canDelC = this.currentUser && (this.currentUser.id === c.author_id || this.currentUser.role === 'admin' || this.currentUser.role === 'moderator');
+      const isCAuthor = this.currentUser && this.currentUser.id === c.author_id;
+      const canDelC = this.currentUser && (isCAuthor || this.currentUser.role === 'admin' || this.currentUser.role === 'moderator');
+      if (isCAuthor) {
+        this.registerEditableItem('feed_comment', c.id, { content: c.content, parentId: p.id });
+      }
       return `
         <div style="background: var(--bg-surface-subtle); border-radius: var(--radius-sm); padding: 0.5rem 0.75rem; margin-top: 0.4rem; font-size: 0.85rem; display: flex; justify-content: space-between; align-items: flex-start; gap: 0.5rem;">
           <div>
             <strong style="color: var(--pink-soft); cursor: pointer;" onclick="app.viewProfile('${this.escapeHtml(c.author_username)}')">@${this.escapeHtml(c.author_username)}:</strong>
             <span style="color: var(--text-main); margin-left: 0.3rem;">${this.formatRichText(c.content)}</span>
+            ${this.renderEditedTagHtml(c)}
           </div>
-          ${canDelC ? `<button class="action-btn" style="color: var(--text-danger); font-size: 0.72rem;" onclick="app.deleteFeedComment(${c.id})">✕</button>` : ''}
+          <div style="display: flex; align-items: center; gap: 0.3rem; flex-shrink: 0;">
+            ${isCAuthor ? `<button class="action-btn" style="color: var(--pink-soft); font-size: 0.72rem;" title="Edit comment" onclick="app.openEditContentModal('feed_comment', ${c.id})">✎</button>` : ''}
+            ${canDelC ? `<button class="action-btn" style="color: var(--text-danger); font-size: 0.72rem;" title="Delete comment" onclick="app.deleteFeedComment(${c.id})">✕</button>` : ''}
+          </div>
         </div>
       `;
     }).join('');
@@ -1116,10 +1245,10 @@ class HPLRApp {
                 <strong style="cursor: pointer; color: var(--text-heading);" onclick="app.viewProfile('${this.escapeHtml(p.author_username)}')">${this.escapeHtml(p.author_name || p.author_username)}</strong>
                 ${authorRoleBadge}
               </div>
-              <span style="font-size: 0.75rem; color: var(--text-dim);">@${this.escapeHtml(p.author_username)} • ${p.created_at ? new Date(p.created_at).toLocaleDateString() : ''}</span>
+              <span style="font-size: 0.75rem; color: var(--text-dim); display: inline-flex; align-items: center; gap: 0.4rem;">@${this.escapeHtml(p.author_username)} • ${p.created_at ? new Date(p.created_at).toLocaleDateString() : ''} ${this.renderEditedTagHtml(p)}</span>
             </div>
           </div>
-          ${deleteBtn}
+          ${postActionBtns}
         </div>
 
         ${mediaTag}
@@ -1617,7 +1746,11 @@ class HPLRApp {
       `).join('') || `<p style="color: var(--text-dim); font-size: 0.85rem;">No catalog credits linked yet.</p>`;
 
       const commentsHtml = (a.comments || []).map(c => {
-        const canDel = this.currentUser && (this.currentUser.id === c.author_id || isModOrAdmin);
+        const isCAuthor = this.currentUser && this.currentUser.id === c.author_id;
+        const canDel = this.currentUser && (isCAuthor || isModOrAdmin);
+        if (isCAuthor) {
+          this.registerEditableItem('actor_comment', c.id, { content: c.content, parentId: a.id });
+        }
         return `
           <div class="surface-subtle" style="padding: 0.75rem 1rem; margin-bottom: 0.6rem;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.3rem;">
@@ -1626,8 +1759,10 @@ class HPLRApp {
                 <strong style="color: var(--pink-soft); font-size: 0.85rem; cursor: pointer;" onclick="app.closeModal('modal-actor-detail'); app.viewProfile('${this.escapeHtml(c.author_username)}')">@${this.escapeHtml(c.author_username)}</strong>
               </div>
               <div style="display: flex; align-items: center; gap: 0.45rem;">
+                ${this.renderEditedTagHtml(c)}
                 <span style="font-size: 0.72rem; color: var(--text-dim);">${c.created_at ? new Date(c.created_at).toLocaleDateString() : ''}</span>
-                ${canDel ? `<button class="action-btn" style="color: var(--text-danger); font-size: 0.72rem;" onclick="app.deleteActorComment(${c.id}, ${a.id})">✕</button>` : ''}
+                ${isCAuthor ? `<button class="action-btn" style="color: var(--pink-soft); font-size: 0.72rem;" title="Edit comment" onclick="app.openEditContentModal('actor_comment', ${c.id})">✎</button>` : ''}
+                ${canDel ? `<button class="action-btn" style="color: var(--text-danger); font-size: 0.72rem;" title="Delete comment" onclick="app.deleteActorComment(${c.id}, ${a.id})">✕</button>` : ''}
               </div>
             </div>
             <div style="font-size: 0.88rem; color: var(--text-main); line-height: 1.45;">${this.formatRichText(c.content)}</div>
@@ -1892,7 +2027,11 @@ class HPLRApp {
       `).join('') || `<p style="color: var(--text-dim); font-size: 0.85rem;">No reviews yet. Be the first to review!</p>`;
 
       const mediaCommentsHtml = (m.comments || []).map(c => {
-        const canDel = this.currentUser && (this.currentUser.id === c.author_id || isModOrAdmin);
+        const isCAuthor = this.currentUser && this.currentUser.id === c.author_id;
+        const canDel = this.currentUser && (isCAuthor || isModOrAdmin);
+        if (isCAuthor) {
+          this.registerEditableItem('media_comment', c.id, { content: c.content, parentId: m.id });
+        }
         return `
           <div class="surface-subtle" style="padding: 0.75rem 1rem; margin-bottom: 0.6rem;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.3rem;">
@@ -1901,8 +2040,10 @@ class HPLRApp {
                 <strong style="color: var(--pink-soft); font-size: 0.85rem; cursor: pointer;" onclick="app.closeModal('modal-media-detail'); app.viewProfile('${this.escapeHtml(c.author_username)}')">@${this.escapeHtml(c.author_username)}</strong>
               </div>
               <div style="display: flex; align-items: center; gap: 0.45rem;">
+                ${this.renderEditedTagHtml(c)}
                 <span style="font-size: 0.72rem; color: var(--text-dim);">${c.created_at ? new Date(c.created_at).toLocaleDateString() : ''}</span>
-                ${canDel ? `<button class="action-btn" style="color: var(--text-danger); font-size: 0.72rem;" onclick="app.deleteMediaComment(${c.id}, ${m.id})">✕</button>` : ''}
+                ${isCAuthor ? `<button class="action-btn" style="color: var(--pink-soft); font-size: 0.72rem;" title="Edit comment" onclick="app.openEditContentModal('media_comment', ${c.id})">✎</button>` : ''}
+                ${canDel ? `<button class="action-btn" style="color: var(--text-danger); font-size: 0.72rem;" title="Delete comment" onclick="app.deleteMediaComment(${c.id}, ${m.id})">✕</button>` : ''}
               </div>
             </div>
             <div style="font-size: 0.88rem; color: var(--text-main); line-height: 1.45;">${this.formatRichText(c.content)}</div>
@@ -2222,6 +2363,7 @@ class HPLRApp {
               <span>By <strong style="color: var(--text-heading);">@${this.escapeHtml(t.author_username)}</strong></span>
               <span>•</span>
               <span>${t.created_at ? new Date(t.created_at).toLocaleDateString() : ''}</span>
+              ${this.renderEditedTagHtml(t)}
               ${t.media_title ? `<span>•</span><span style="color: var(--blue-primary);">▣ ${this.escapeHtml(t.media_title)}</span>` : ''}
             </div>
           </div>
@@ -2251,18 +2393,25 @@ class HPLRApp {
 
       const isModOrAdmin = this.currentUser && (this.currentUser.role === 'admin' || this.currentUser.role === 'moderator');
       const isAuthor = this.currentUser && this.currentUser.id === t.author_id;
+      if (isAuthor) {
+        this.registerEditableItem('thread', t.id, { title: t.title, content: t.content });
+      }
 
-      const modControls = isModOrAdmin ? `
-        <div style="display: flex; gap: 0.5rem; margin-top: 0.5rem;">
-          <button class="btn btn-secondary btn-sm" onclick="app.toggleThreadPin(${t.id})">${t.is_pinned ? 'Unpin' : '◈ Pin'}</button>
-          <button class="btn btn-secondary btn-sm" onclick="app.toggleThreadLock(${t.id})">${t.is_locked ? 'Unlock' : '⚿ Lock'}</button>
+      const modControls = (isModOrAdmin || isAuthor) ? `
+        <div style="display: flex; gap: 0.5rem; margin-top: 0.5rem; flex-wrap: wrap;">
+          ${isAuthor ? `<button class="btn btn-secondary btn-sm" onclick="app.openEditContentModal('thread', ${t.id})">✎ Edit Thread</button>` : ''}
+          ${isModOrAdmin ? `<button class="btn btn-secondary btn-sm" onclick="app.toggleThreadPin(${t.id})">${t.is_pinned ? 'Unpin' : '◈ Pin'}</button>` : ''}
+          ${isModOrAdmin ? `<button class="btn btn-secondary btn-sm" onclick="app.toggleThreadLock(${t.id})">${t.is_locked ? 'Unlock' : '⚿ Lock'}</button>` : ''}
           <button class="btn btn-danger btn-sm" onclick="app.deleteThread(${t.id})">✕ Delete Thread</button>
         </div>
-      ` : (isAuthor ? `
-        <button class="btn btn-danger btn-sm" onclick="app.deleteThread(${t.id})">✕ Delete Thread</button>
-      ` : '');
+      ` : '';
 
-      const commentsHtml = (t.comments || []).map(c => `
+      const commentsHtml = (t.comments || []).map(c => {
+        const isCAuthor = this.currentUser && this.currentUser.id === c.author_id;
+        if (isCAuthor) {
+          this.registerEditableItem('thread_comment', c.id, { content: c.content, parentId: t.id });
+        }
+        return `
         <div style="background: var(--bg-surface-subtle); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 1.15rem; margin-bottom: 0.85rem;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
             <div style="display: flex; align-items: center; gap: 0.5rem;">
@@ -2271,13 +2420,16 @@ class HPLRApp {
               ${c.author_role === 'admin' ? '<span class="role-badge admin">Admin</span>' : (c.author_role === 'moderator' ? '<span class="role-badge moderator">Mod</span>' : '')}
             </div>
             <div style="display: flex; align-items: center; gap: 0.5rem;">
+              ${this.renderEditedTagHtml(c)}
               <span style="font-size: 0.75rem; color: var(--text-dim);">${c.created_at ? new Date(c.created_at).toLocaleString() : ''}</span>
-              ${(isModOrAdmin || (this.currentUser && this.currentUser.id === c.author_id)) ? `<button class="action-btn" style="color: var(--text-danger); font-size: 0.75rem;" onclick="app.deleteComment(${c.id})">✕</button>` : ''}
+              ${isCAuthor ? `<button class="action-btn" style="color: var(--pink-soft); font-size: 0.75rem;" title="Edit reply" onclick="app.openEditContentModal('thread_comment', ${c.id})">✎</button>` : ''}
+              ${(isModOrAdmin || isCAuthor) ? `<button class="action-btn" style="color: var(--text-danger); font-size: 0.75rem;" title="Delete reply" onclick="app.deleteComment(${c.id})">✕</button>` : ''}
             </div>
           </div>
           <div style="font-size: 0.92rem; color: var(--text-main); line-height: 1.5;">${this.formatRichText(c.content)}</div>
         </div>
-      `).join('');
+      `;
+      }).join('');
 
       container.innerHTML = `
         <div style="background: var(--bg-card); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 1.75rem; margin-bottom: 1.75rem; box-shadow: var(--shadow-card);">
@@ -2293,7 +2445,7 @@ class HPLRApp {
             <img src="${this.escapeHtml(t.author_avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&q=80')}" style="width: 38px; height: 38px; border-radius: 50%; object-fit: cover;">
             <div>
               <div>By <strong style="color: var(--text-heading); cursor: pointer;" onclick="app.viewProfile('${this.escapeHtml(t.author_username)}')">${this.escapeHtml(t.author_name || t.author_username)}</strong> (@${this.escapeHtml(t.author_username)})</div>
-              <span>${t.created_at ? new Date(t.created_at).toLocaleString() : ''}</span>
+              <span style="display: inline-flex; align-items: center; gap: 0.45rem;">${t.created_at ? new Date(t.created_at).toLocaleString() : ''} ${this.renderEditedTagHtml(t)}</span>
             </div>
           </div>
 
@@ -2490,9 +2642,16 @@ class HPLRApp {
     const tropesList = (p.tropes || '').split(',').map(t => t.trim()).filter(Boolean);
     const tropesHtml = tropesList.slice(0, 3).map(t => `<span class="trope-tag">${this.escapeHtml(t)}</span>`).join('');
 
-    const canDelete = this.currentUser && (this.currentUser.id === p.author_id || this.currentUser.role === 'admin' || this.currentUser.role === 'moderator');
-    const deleteBtn = canDelete ? `
-      <button class="action-btn" style="color: var(--text-danger); font-size: 0.75rem;" onclick="app.deletePitch(${p.id})">✕ Delete</button>
+    const isPitchAuthor = this.currentUser && this.currentUser.id === p.author_id;
+    const canDelete = this.currentUser && (isPitchAuthor || this.currentUser.role === 'admin' || this.currentUser.role === 'moderator');
+    if (isPitchAuthor) {
+      this.registerEditableItem('pitch', p.id, { title: p.title, tagline: p.tagline || '', content: p.synopsis });
+    }
+    const pitchActionBtns = (isPitchAuthor || canDelete) ? `
+      <div style="display: flex; align-items: center; gap: 0.35rem; flex-shrink: 0;">
+        ${isPitchAuthor ? `<button class="action-btn" style="color: var(--pink-soft); font-size: 0.75rem;" onclick="app.openEditContentModal('pitch', ${p.id})">✎ Edit</button>` : ''}
+        ${canDelete ? `<button class="action-btn" style="color: var(--text-danger); font-size: 0.75rem;" onclick="app.deletePitch(${p.id})">✕ Delete</button>` : ''}
+      </div>
     ` : '';
 
     return `
@@ -2520,9 +2679,9 @@ class HPLRApp {
           <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 0.4rem;">
             <div>
               <span style="font-size: 0.72rem; color: var(--blue-primary); text-transform: uppercase; font-weight: 700;">Format: ${this.escapeHtml(p.format)}</span>
-              <h3 style="font-size: 1.25rem; font-weight: 800; color: var(--text-heading);">${this.escapeHtml(p.title)}</h3>
+              <h3 style="font-size: 1.25rem; font-weight: 800; color: var(--text-heading); display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">${this.escapeHtml(p.title)} ${this.renderEditedTagHtml(p)}</h3>
             </div>
-            ${deleteBtn}
+            ${pitchActionBtns}
           </div>
 
           ${p.tagline ? `<div class="pitch-tagline">"${this.escapeHtml(p.tagline)}"</div>` : ''}
@@ -2819,15 +2978,26 @@ class HPLRApp {
         `;
       }).join('');
 
+      const isPitchAuthor = this.currentUser && this.currentUser.id === p.author_id;
+      if (isPitchAuthor) {
+        this.registerEditableItem('pitch', p.id, { title: p.title, tagline: p.tagline || '', content: p.synopsis });
+      }
+
       const commentsHtml = (p.comments || []).map(c => {
-        const canDel = this.currentUser && (this.currentUser.id === c.author_id || this.currentUser.role === 'admin' || this.currentUser.role === 'moderator');
+        const isCAuthor = this.currentUser && this.currentUser.id === c.author_id;
+        const canDel = this.currentUser && (isCAuthor || this.currentUser.role === 'admin' || this.currentUser.role === 'moderator');
+        if (isCAuthor) {
+          this.registerEditableItem('pitch_comment', c.id, { content: c.content, parentId: p.id });
+        }
         return `
           <div style="background: var(--bg-surface-subtle); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 0.75rem; margin-top: 0.5rem;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.25rem;">
               <strong style="color: var(--pink-soft); font-size: 0.85rem; cursor: pointer;" onclick="app.viewProfile('${this.escapeHtml(c.author_username)}')">@${this.escapeHtml(c.author_username)}</strong>
               <div style="display: flex; align-items: center; gap: 0.5rem;">
+                ${this.renderEditedTagHtml(c)}
                 <span style="font-size: 0.72rem; color: var(--text-dim);">${c.created_at ? new Date(c.created_at).toLocaleDateString() : ''}</span>
-                ${canDel ? `<button class="btn btn-secondary btn-sm" style="padding:0.15rem 0.4rem; font-size:0.7rem;" onclick="app.deletePitchComment(${c.id}, ${p.id})">✕</button>` : ''}
+                ${isCAuthor ? `<button class="btn btn-secondary btn-sm" style="padding:0.15rem 0.4rem; font-size:0.7rem;" title="Edit comment" onclick="app.openEditContentModal('pitch_comment', ${c.id})">✎</button>` : ''}
+                ${canDel ? `<button class="btn btn-secondary btn-sm" style="padding:0.15rem 0.4rem; font-size:0.7rem;" title="Delete comment" onclick="app.deletePitchComment(${c.id}, ${p.id})">✕</button>` : ''}
               </div>
             </div>
             <p style="font-size: 0.85rem; color: var(--text-main);">${this.formatRichText(c.content)}</p>
@@ -2840,8 +3010,11 @@ class HPLRApp {
 
       const detailContent = `
         <div style="margin-bottom: 1.5rem;">
-          <span style="font-size: 0.78rem; color: var(--blue-primary); font-weight: 800; text-transform: uppercase;">Format: ${this.escapeHtml(p.format)}</span>
-          <h2 style="font-size: 1.8rem; font-weight: 800; color: var(--text-heading); margin-bottom: 0.25rem;">${this.escapeHtml(p.title)}</h2>
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+            <span style="font-size: 0.78rem; color: var(--blue-primary); font-weight: 800; text-transform: uppercase;">Format: ${this.escapeHtml(p.format)}</span>
+            ${isPitchAuthor ? `<button class="btn btn-secondary btn-sm" onclick="app.openEditContentModal('pitch', ${p.id})">✎ Edit Pitch</button>` : ''}
+          </div>
+          <h2 style="font-size: 1.8rem; font-weight: 800; color: var(--text-heading); margin-bottom: 0.25rem; display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">${this.escapeHtml(p.title)} ${this.renderEditedTagHtml(p)}</h2>
           ${p.tagline ? `<div style="font-style: italic; color: var(--pink-soft); font-size: 1rem; margin-bottom: 1rem;">"${this.formatRichText(p.tagline)}"</div>` : ''}
 
           <!-- Leads comparison -->

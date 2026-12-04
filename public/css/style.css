@@ -2523,3 +2523,17 @@ textarea.form-control {
   color: var(--text-success);
   font-weight: 700;
 }
+
+.edited-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.45rem;
+  border-radius: var(--radius-full);
+  font-size: 0.68rem;
+  font-weight: 700;
+  font-style: italic;
+  color: var(--text-dim);
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  letter-spacing: 0.02em;
+}
