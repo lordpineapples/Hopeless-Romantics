@@ -24,6 +24,59 @@ PUBLIC_DIR = os.path.join(os.path.dirname(__file__), "..", "public")
 UPLOAD_DIR = os.environ.get("UPLOAD_DIR") or os.path.join(PUBLIC_DIR, "uploads")
 ALLOWED_UPLOAD_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heif", ".heic", ".avif", ".bmp"}
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
+MUSIC_PROVIDERS = {"spotify", "apple_music", "youtube_music"}
+
+def normalize_music_embed(provider: str, raw_url: str) -> tuple[str, str]:
+    """Validate and normalize Spotify, Apple Music, or YouTube Music URLs to safe official HTTPS embed URLs."""
+    provider = (provider or "").strip().lower()
+    url_str = (raw_url or "").strip()
+    if provider not in MUSIC_PROVIDERS:
+        raise ValueError("Unsupported music provider. Choose spotify, apple_music, or youtube_music.")
+    if not url_str:
+        raise ValueError("Playlist or track URL is required.")
+    if not url_str.startswith(("http://", "https://")):
+        url_str = "https://" + url_str
+    parsed = urllib.parse.urlparse(url_str)
+    host = (parsed.netloc or "").lower()
+
+    if provider == "spotify":
+        if "spotify.com" not in host:
+            raise ValueError("Please enter a valid Spotify URL (e.g. https://open.spotify.com/playlist/...)")
+        path_parts = [p for p in parsed.path.split("/") if p and not p.startswith("intl-")]
+        if path_parts and path_parts[0] == "embed":
+            path_parts = path_parts[1:]
+        if len(path_parts) < 2 or path_parts[0] not in ("playlist", "album", "track", "artist", "show", "episode"):
+            raise ValueError("Spotify link must point to a playlist, album, track, or artist.")
+        kind, item_id = path_parts[0], re.sub(r"[^A-Za-z0-9_-]", "", path_parts[1])
+        if not item_id:
+            raise ValueError("Invalid Spotify ID.")
+        return f"https://open.spotify.com/{kind}/{item_id}", f"https://open.spotify.com/embed/{kind}/{item_id}?utm_source=generator"
+
+    if provider == "apple_music":
+        if "music.apple.com" not in host:
+            raise ValueError("Please enter a valid Apple Music URL (e.g. https://music.apple.com/us/playlist/...)")
+        clean_path = parsed.path or "/"
+        if len(clean_path.strip("/").split("/")) < 2:
+            raise ValueError("Apple Music link must point to a playlist, album, or station.")
+        return f"https://music.apple.com{clean_path}", f"https://embed.music.apple.com{clean_path}"
+
+    if not any(d in host for d in ("youtube.com", "youtu.be")):
+        raise ValueError("Please enter a valid YouTube Music or YouTube URL (e.g. https://music.youtube.com/playlist?list=...)")
+    qs = urllib.parse.parse_qs(parsed.query)
+    list_id = re.sub(r"[^A-Za-z0-9_-]", "", (qs.get("list") or [""])[0])
+    vid_id = re.sub(r"[^A-Za-z0-9_-]", "", (qs.get("v") or [""])[0])
+    if not vid_id and "youtu.be" in host:
+        vid_id = re.sub(r"[^A-Za-z0-9_-]", "", parsed.path.strip("/").split("/")[0])
+    if list_id and not vid_id:
+        return (
+            f"https://music.youtube.com/playlist?list={list_id}",
+            f"https://www.youtube.com/embed/videoseries?list={list_id}&loop=1"
+        )
+    if vid_id:
+        clean_u = f"https://music.youtube.com/watch?v={vid_id}" + (f"&list={list_id}" if list_id else "")
+        emb_u = f"https://www.youtube.com/embed/{vid_id}?loop=1&playlist={vid_id}" + (f"&list={list_id}" if list_id else "")
+        return clean_u, emb_u
+    raise ValueError("YouTube Music link must contain a playlist (?list=...) or track/video ID (?v=...).")
 
 def row_to_dict(row):
     if row is None:
@@ -143,6 +196,7 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
             "notif_mentions": bool(u.get("notif_mentions", 1)),
             "private_profile": bool(u.get("private_profile", 0)),
             "show_online_status": bool(u.get("show_online_status", 1)),
+            "music_autoplay": bool(u.get("music_autoplay", 1)),
             "created_at": u.get("created_at")
         }
         if stats is not None:
@@ -452,12 +506,30 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
             m_user = re.match(r"^/api/users/([^/]+)$", path)
             if m_user:
                 username = urllib.parse.unquote(m_user.group(1))
-                cur.execute("SELECT id, username, display_name, role, avatar_url, banner_url, bio, zodiac_sign, bio_bg_color, is_banned, created_at FROM users WHERE username = ?", (username,))
+                cur.execute("SELECT id, username, display_name, role, avatar_url, banner_url, bio, zodiac_sign, bio_bg_color, music_autoplay, is_banned, created_at FROM users WHERE username = ?", (username,))
                 u = cur.fetchone()
                 if not u:
                     self.send_error_json("User not found", 404)
                     return
                 u_dict = dict(u)
+                u_dict["music_autoplay"] = bool(u_dict.get("music_autoplay", 1))
+
+                cur.execute("""
+                    SELECT provider, account_label, profile_url
+                    FROM user_music_links
+                    WHERE user_id = ? AND is_connected = 1
+                    ORDER BY provider ASC
+                """, (u_dict["id"],))
+                u_dict["connected_music_apps"] = rows_to_list(cur.fetchall())
+
+                cur.execute("""
+                    SELECT id, provider, title, playlist_url, embed_url
+                    FROM user_music_playlists
+                    WHERE user_id = ? AND is_active = 1
+                    ORDER BY id DESC LIMIT 1
+                """, (u_dict["id"],))
+                active_pl = cur.fetchone()
+                u_dict["active_music_playlist"] = dict(active_pl) if active_pl else None
 
                 # Stats
                 cur.execute("SELECT COUNT(*) FROM user_media_ratings WHERE user_id = ? AND score > 0", (u_dict["id"],))
@@ -1231,6 +1303,119 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                     self.send_error_json(str(e), 502)
                 return
 
+            # 26. /api/quizzes (List & filter community quizzes)
+            if path == "/api/quizzes":
+                q = query.get("q", [""])[0].strip().lower()
+                topic_type = query.get("topic_type", ["all"])[0].strip().lower()
+                sort_by = query.get("sort", ["newest"])[0].strip().lower()
+                uid = user["id"] if user else -1
+
+                sql = """
+                    SELECT qz.*,
+                           u.username as author_username, u.display_name as author_display_name, u.avatar_url as author_avatar,
+                           m.title as media_title, a.name as actor_name,
+                           (SELECT COUNT(*) FROM quiz_questions qq WHERE qq.quiz_id = qz.id) as question_count,
+                           (SELECT COUNT(*) FROM likes l WHERE l.target_type = 'quiz' AND l.target_id = qz.id) as likes_count,
+                           (SELECT COUNT(*) FROM quiz_comments qc WHERE qc.quiz_id = qz.id) as comments_count,
+                           EXISTS(SELECT 1 FROM likes l WHERE l.user_id = ? AND l.target_type = 'quiz' AND l.target_id = qz.id) as user_liked
+                    FROM quizzes qz
+                    JOIN users u ON qz.author_id = u.id
+                    LEFT JOIN media_items m ON qz.media_id = m.id
+                    LEFT JOIN actors a ON qz.actor_id = a.id
+                    WHERE 1=1
+                """
+                params = [uid]
+                if topic_type and topic_type != "all":
+                    sql += " AND qz.topic_type = ?"
+                    params.append(topic_type)
+                if q:
+                    like_q = f"%{q}%"
+                    sql += " AND (LOWER(qz.title) LIKE ? OR LOWER(qz.description) LIKE ? OR LOWER(qz.topic_label) LIKE ? OR LOWER(COALESCE(m.title,'')) LIKE ? OR LOWER(COALESCE(a.name,'')) LIKE ?)"
+                    params.extend([like_q, like_q, like_q, like_q, like_q])
+                sql += " ORDER BY qz.plays_count DESC, qz.id DESC" if sort_by == "popular" else " ORDER BY qz.created_at DESC, qz.id DESC"
+                cur.execute(sql, params)
+                self.send_json({"quizzes": rows_to_list(cur.fetchall())})
+                return
+
+            # 27. /api/quizzes/<id> (Single quiz + ordered questions + comments)
+            m_quiz = re.match(r"^/api/quizzes/(\d+)$", path)
+            if m_quiz:
+                qz_id = int(m_quiz.group(1))
+                uid = user["id"] if user else -1
+                include_answers = query.get("include_answers", ["0"])[0] == "1"
+                cur.execute("""
+                    SELECT qz.*,
+                           u.username as author_username, u.display_name as author_display_name, u.avatar_url as author_avatar,
+                           m.title as media_title, a.name as actor_name,
+                           (SELECT COUNT(*) FROM likes l WHERE l.target_type = 'quiz' AND l.target_id = qz.id) as likes_count,
+                           EXISTS(SELECT 1 FROM likes l WHERE l.user_id = ? AND l.target_type = 'quiz' AND l.target_id = qz.id) as user_liked
+                    FROM quizzes qz
+                    JOIN users u ON qz.author_id = u.id
+                    LEFT JOIN media_items m ON qz.media_id = m.id
+                    LEFT JOIN actors a ON qz.actor_id = a.id
+                    WHERE qz.id = ?
+                """, (uid, qz_id))
+                qz = cur.fetchone()
+                if not qz:
+                    self.send_error_json("Quiz not found", 404)
+                    return
+                qz_dict = dict(qz)
+                can_see_answers = include_answers and user and (user["id"] == qz_dict["author_id"] or user["role"] == "admin")
+
+                cur.execute("""
+                    SELECT id, question_order, question_text, image_url, options_json, correct_index, explanation
+                    FROM quiz_questions
+                    WHERE quiz_id = ?
+                    ORDER BY question_order ASC, id ASC
+                """, (qz_id,))
+                questions = []
+                for qr in cur.fetchall():
+                    qd = dict(qr)
+                    try:
+                        qd["options"] = json.loads(qd.pop("options_json") or "[]")
+                    except Exception:
+                        qd["options"] = []
+                    if not can_see_answers:
+                        qd.pop("correct_index", None)
+                        qd.pop("explanation", None)
+                    questions.append(qd)
+
+                cur.execute("""
+                    SELECT qc.*, u.username as author_username, u.display_name as author_display_name,
+                           u.avatar_url as author_avatar, u.role as author_role
+                    FROM quiz_comments qc
+                    JOIN users u ON qc.author_id = u.id
+                    WHERE qc.quiz_id = ?
+                    ORDER BY qc.created_at ASC, qc.id ASC
+                """, (qz_id,))
+                comments = rows_to_list(cur.fetchall())
+                self.send_json({"quiz": qz_dict, "questions": questions, "comments": comments})
+                return
+
+            # 28. /api/music/me (Linked music accounts + playlists + autoplay setting)
+            if path == "/api/music/me":
+                if not user:
+                    self.send_error_json("Unauthorized", 401)
+                    return
+                cur.execute("SELECT * FROM user_music_links WHERE user_id = ? ORDER BY provider ASC", (user["id"],))
+                links_by_p = {r["provider"]: dict(r) for r in cur.fetchall()}
+                links = []
+                for p in ("spotify", "apple_music", "youtube_music"):
+                    links.append(links_by_p.get(p, {
+                        "provider": p,
+                        "account_label": "",
+                        "profile_url": "",
+                        "is_connected": 0
+                    }))
+                cur.execute("SELECT * FROM user_music_playlists WHERE user_id = ? ORDER BY is_active DESC, id DESC", (user["id"],))
+                playlists = rows_to_list(cur.fetchall())
+                self.send_json({
+                    "links": links,
+                    "playlists": playlists,
+                    "music_autoplay": bool(user.get("music_autoplay", 1))
+                })
+                return
+
             self.send_error_json("Not found", 404)
         finally:
             conn.close()
@@ -1839,6 +2024,12 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                         if r:
                             owner_id = r["author_id"]
                             notif_msg = f"@{user['username']} liked your comment \u2665\ufe0e"
+                    elif target_type == "quiz":
+                        cur.execute("SELECT author_id, title FROM quizzes WHERE id = ?", (target_id,))
+                        r = cur.fetchone()
+                        if r:
+                            owner_id = r["author_id"]
+                            notif_msg = f"@{user['username']} liked your quiz '{r['title']}' \u2665\ufe0e"
                     if owner_id:
                         self.create_notification(conn, owner_id, user["id"], "like", target_type, int(target_id), notif_msg)
 
@@ -2327,6 +2518,247 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                     self.send_error_json(str(e), 502)
                 return
 
+            # 28. /api/quizzes (Create a custom community quiz with per-question images)
+            if path == "/api/quizzes":
+                if not user:
+                    self.send_error_json("Unauthorized", 401)
+                    return
+                title = (body.get("title") or "").strip()
+                description = (body.get("description") or "").strip()
+                topic_type = (body.get("topic_type") or "custom").strip().lower()
+                if topic_type not in ("media", "actor", "tag", "custom"):
+                    topic_type = "custom"
+                topic_label = (body.get("topic_label") or "").strip()
+                media_id = body.get("media_id") or None
+                actor_id = body.get("actor_id") or None
+                cover_image_url = (body.get("cover_image_url") or "").strip()
+                questions = body.get("questions") or []
+
+                if not title:
+                    self.send_error_json("Quiz title is required")
+                    return
+                if not isinstance(questions, list) or len(questions) == 0:
+                    self.send_error_json("Please add at least 1 question to your quiz")
+                    return
+                if len(questions) > 30:
+                    self.send_error_json("Maximum 30 questions per quiz")
+                    return
+
+                clean_qs = []
+                for idx, q_obj in enumerate(questions):
+                    q_txt = (q_obj.get("question_text") or "").strip()
+                    q_img = (q_obj.get("image_url") or "").strip()
+                    q_expl = (q_obj.get("explanation") or "").strip()
+                    opts = [str(o).strip() for o in (q_obj.get("options") or []) if str(o).strip()]
+                    if not q_txt:
+                        self.send_error_json(f"Question {idx + 1} text is required")
+                        return
+                    if len(opts) < 2:
+                        self.send_error_json(f"Question {idx + 1} needs at least 2 answer options")
+                        return
+                    try:
+                        c_idx = int(q_obj.get("correct_index", 0))
+                    except (ValueError, TypeError):
+                        c_idx = 0
+                    c_idx = max(0, min(c_idx, len(opts) - 1))
+                    clean_qs.append((idx, q_txt, q_img, json.dumps(opts), c_idx, q_expl))
+
+                cur.execute("""
+                    INSERT INTO quizzes (author_id, title, description, topic_type, topic_label, media_id, actor_id, cover_image_url)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, (user["id"], title, description, topic_type, topic_label, media_id, actor_id, cover_image_url))
+                qz_id = cur.lastrowid
+                for order_i, q_txt, q_img, opts_j, c_idx, q_expl in clean_qs:
+                    cur.execute("""
+                        INSERT INTO quiz_questions (quiz_id, question_order, question_text, image_url, options_json, correct_index, explanation)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, (qz_id, order_i, q_txt, q_img, opts_j, c_idx, q_expl))
+
+                self.notify_mentions(conn, f"{title} {description}", user, "quiz", qz_id, f"quiz '{title}'")
+                conn.commit()
+                self.send_json({"quiz_id": qz_id, "success": True})
+                return
+
+            # 29. /api/quizzes/<id>/submit (Grade answers & record attempt)
+            m_qsub = re.match(r"^/api/quizzes/(\d+)/submit$", path)
+            if m_qsub:
+                qz_id = int(m_qsub.group(1))
+                cur.execute("SELECT id, title FROM quizzes WHERE id = ?", (qz_id,))
+                qz_row = cur.fetchone()
+                if not qz_row:
+                    self.send_error_json("Quiz not found", 404)
+                    return
+                cur.execute("""
+                    SELECT id, correct_index, explanation
+                    FROM quiz_questions
+                    WHERE quiz_id = ?
+                    ORDER BY question_order ASC, id ASC
+                """, (qz_id,))
+                q_rows = cur.fetchall()
+                if not q_rows:
+                    self.send_error_json("Quiz has no questions")
+                    return
+
+                raw_answers = body.get("answers")
+                answers_map = {}
+                if isinstance(raw_answers, dict):
+                    for k, v in raw_answers.items():
+                        try:
+                            answers_map[int(k)] = int(v)
+                        except (ValueError, TypeError):
+                            pass
+                elif isinstance(raw_answers, list):
+                    for idx, qr in enumerate(q_rows):
+                        if idx < len(raw_answers) and raw_answers[idx] is not None:
+                            try:
+                                answers_map[qr["id"]] = int(raw_answers[idx])
+                            except (ValueError, TypeError):
+                                pass
+
+                score = 0
+                results = []
+                for qr in q_rows:
+                    sel = answers_map.get(qr["id"], -1)
+                    is_ok = (sel == qr["correct_index"])
+                    if is_ok:
+                        score += 1
+                    results.append({
+                        "question_id": qr["id"],
+                        "selected_index": sel,
+                        "correct_index": qr["correct_index"],
+                        "is_correct": is_ok,
+                        "explanation": qr["explanation"] or ""
+                    })
+
+                total = len(q_rows)
+                pct = round((score / total) * 100) if total else 0
+                verdict = (
+                    "True Rom-Com Royalty \u265b" if pct >= 90 else
+                    "Hopeless Romantic Expert \u2665\ufe0e" if pct >= 70 else
+                    "Sweet Meet-Cute Enthusiast \u2726" if pct >= 50 else
+                    "Time for a Cozy Marathon! \u2727"
+                )
+                cur.execute("UPDATE quizzes SET plays_count = COALESCE(plays_count, 0) + 1 WHERE id = ?", (qz_id,))
+                cur.execute(
+                    "INSERT INTO quiz_attempts (quiz_id, user_id, score, total_questions) VALUES (?, ?, ?, ?)",
+                    (qz_id, user["id"] if user else None, score, total)
+                )
+                conn.commit()
+                self.send_json({
+                    "success": True,
+                    "score": score,
+                    "total": total,
+                    "percentage": pct,
+                    "verdict": verdict,
+                    "results": results
+                })
+                return
+
+            # 30. /api/quizzes/<id>/comments
+            m_qc = re.match(r"^/api/quizzes/(\d+)/comments$", path)
+            if m_qc:
+                if not user:
+                    self.send_error_json("Unauthorized", 401)
+                    return
+                qz_id = int(m_qc.group(1))
+                content = (body.get("content") or "").strip()
+                if not content:
+                    self.send_error_json("Comment cannot be empty")
+                    return
+                cur.execute("SELECT author_id, title FROM quizzes WHERE id = ?", (qz_id,))
+                q_row = cur.fetchone()
+                if not q_row:
+                    self.send_error_json("Quiz not found", 404)
+                    return
+                cur.execute("INSERT INTO quiz_comments (quiz_id, author_id, content) VALUES (?, ?, ?)", (qz_id, user["id"], content))
+                c_id = cur.lastrowid
+                self.create_notification(
+                    conn, q_row["author_id"], user["id"], "comment", "quiz", qz_id,
+                    f"@{user['username']} commented on your quiz '{q_row['title']}'"
+                )
+                self.notify_mentions(conn, content, user, "quiz", qz_id, f"quiz '{q_row['title']}'")
+                conn.commit()
+                self.send_json({"comment_id": c_id, "success": True})
+                return
+
+            # 31. /api/music/links (Connect Spotify, Apple Music, or YouTube Music account)
+            if path == "/api/music/links":
+                if not user:
+                    self.send_error_json("Unauthorized", 401)
+                    return
+                provider = (body.get("provider") or "").strip().lower()
+                if provider not in MUSIC_PROVIDERS:
+                    self.send_error_json("Provider must be spotify, apple_music, or youtube_music")
+                    return
+                account_label = (body.get("account_label") or "").strip() or user["username"]
+                profile_url = (body.get("profile_url") or "").strip()
+                cur.execute("""
+                    INSERT INTO user_music_links (user_id, provider, account_label, profile_url, is_connected)
+                    VALUES (?, ?, ?, ?, 1)
+                    ON CONFLICT(user_id, provider) DO UPDATE SET
+                        account_label = excluded.account_label,
+                        profile_url = excluded.profile_url,
+                        is_connected = 1
+                """, (user["id"], provider, account_label, profile_url))
+                conn.commit()
+                self.send_json({"success": True, "provider": provider, "account_label": account_label, "profile_url": profile_url})
+                return
+
+            # 32. /api/music/playlists (Save a playlist from linked music account)
+            if path == "/api/music/playlists":
+                if not user:
+                    self.send_error_json("Unauthorized", 401)
+                    return
+                provider = (body.get("provider") or "").strip().lower()
+                title = (body.get("title") or "").strip()
+                raw_url = (body.get("playlist_url") or "").strip()
+                activate = bool(body.get("activate", True))
+                if not title:
+                    self.send_error_json("Playlist name is required")
+                    return
+                try:
+                    clean_url, embed_url = normalize_music_embed(provider, raw_url)
+                except ValueError as ve:
+                    self.send_error_json(str(ve))
+                    return
+
+                cur.execute("""
+                    INSERT OR IGNORE INTO user_music_links (user_id, provider, account_label, is_connected)
+                    VALUES (?, ?, ?, 1)
+                """, (user["id"], provider, user["username"]))
+                cur.execute("UPDATE user_music_links SET is_connected = 1 WHERE user_id = ? AND provider = ?", (user["id"], provider))
+
+                if activate:
+                    cur.execute("UPDATE user_music_playlists SET is_active = 0 WHERE user_id = ?", (user["id"],))
+                cur.execute("""
+                    INSERT INTO user_music_playlists (user_id, provider, title, playlist_url, embed_url, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """, (user["id"], provider, title, clean_url, embed_url, 1 if activate else 0))
+                pl_id = cur.lastrowid
+                conn.commit()
+                self.send_json({
+                    "success": True,
+                    "playlist": {
+                        "id": pl_id,
+                        "provider": provider,
+                        "title": title,
+                        "playlist_url": clean_url,
+                        "embed_url": embed_url,
+                        "is_active": 1 if activate else 0
+                    }
+                })
+                return
+
+            # 33. /api/music/stop (Clear active background music playlist on own page)
+            if path == "/api/music/stop":
+                if not user:
+                    self.send_error_json("Unauthorized", 401)
+                    return
+                cur.execute("UPDATE user_music_playlists SET is_active = 0 WHERE user_id = ?", (user["id"],))
+                conn.commit()
+                self.send_json({"success": True})
+                return
+
             self.send_error_json("Not found", 404)
         finally:
             conn.close()
@@ -2763,6 +3195,7 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                 (r"^/api/pitch_comments/(\d+)$", "pitch_comments", "pitch_id", "pitch", "a pitch comment"),
                 (r"^/api/media_comments/(\d+)$", "media_comments", "media_id", "media", "a title comment"),
                 (r"^/api/actor_comments/(\d+)$", "actor_comments", "actor_id", "actor", "an actor comment"),
+                (r"^/api/quiz_comments/(\d+)$", "quiz_comments", "quiz_id", "quiz", "a quiz comment"),
             ]
             for pattern, table, parent_col, target_type, label in edit_comment_map:
                 m_ec = re.match(pattern, path)
@@ -2791,6 +3224,100 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                     conn.commit()
                     self.send_json({"success": True, "is_edited": True})
                     return
+
+            # 10. /api/quizzes/<id> (Author or Admin edit quiz & questions)
+            m_qedit = re.match(r"^/api/quizzes/(\d+)$", path)
+            if m_qedit:
+                if not user:
+                    self.send_error_json("Unauthorized", 401)
+                    return
+                qz_id = int(m_qedit.group(1))
+                cur.execute("SELECT author_id FROM quizzes WHERE id = ?", (qz_id,))
+                qz_row = cur.fetchone()
+                if not qz_row:
+                    self.send_error_json("Quiz not found", 404)
+                    return
+                if qz_row["author_id"] != user["id"] and user["role"] != "admin":
+                    self.send_error_json("Only the quiz creator or admin can edit this quiz", 403)
+                    return
+
+                title = (body.get("title") or "").strip()
+                description = (body.get("description") or "").strip()
+                topic_type = (body.get("topic_type") or "custom").strip().lower()
+                if topic_type not in ("media", "actor", "tag", "custom"):
+                    topic_type = "custom"
+                topic_label = (body.get("topic_label") or "").strip()
+                media_id = body.get("media_id") or None
+                actor_id = body.get("actor_id") or None
+                cover_image_url = (body.get("cover_image_url") or "").strip()
+                questions = body.get("questions") or []
+                if not title or not isinstance(questions, list) or len(questions) == 0:
+                    self.send_error_json("Quiz title and at least 1 question are required")
+                    return
+
+                clean_qs = []
+                for idx, q_obj in enumerate(questions):
+                    q_txt = (q_obj.get("question_text") or "").strip()
+                    q_img = (q_obj.get("image_url") or "").strip()
+                    q_expl = (q_obj.get("explanation") or "").strip()
+                    opts = [str(o).strip() for o in (q_obj.get("options") or []) if str(o).strip()]
+                    if not q_txt or len(opts) < 2:
+                        self.send_error_json(f"Question {idx + 1} requires text and at least 2 answer choices")
+                        return
+                    try:
+                        c_idx = int(q_obj.get("correct_index", 0))
+                    except (ValueError, TypeError):
+                        c_idx = 0
+                    c_idx = max(0, min(c_idx, len(opts) - 1))
+                    clean_qs.append((idx, q_txt, q_img, json.dumps(opts), c_idx, q_expl))
+
+                cur.execute("""
+                    UPDATE quizzes
+                    SET title = ?, description = ?, topic_type = ?, topic_label = ?,
+                        media_id = ?, actor_id = ?, cover_image_url = ?,
+                        is_edited = 1, edited_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                """, (title, description, topic_type, topic_label, media_id, actor_id, cover_image_url, qz_id))
+                cur.execute("DELETE FROM quiz_questions WHERE quiz_id = ?", (qz_id,))
+                for order_i, q_txt, q_img, opts_j, c_idx, q_expl in clean_qs:
+                    cur.execute("""
+                        INSERT INTO quiz_questions (quiz_id, question_order, question_text, image_url, options_json, correct_index, explanation)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, (qz_id, order_i, q_txt, q_img, opts_j, c_idx, q_expl))
+                conn.commit()
+                self.send_json({"success": True, "is_edited": True})
+                return
+
+            # 11. /api/music/playlists/<id>/activate (Set active background playlist on user's page)
+            m_pl_act = re.match(r"^/api/music/playlists/(\d+)/activate$", path)
+            if m_pl_act:
+                if not user:
+                    self.send_error_json("Unauthorized", 401)
+                    return
+                pl_id = int(m_pl_act.group(1))
+                cur.execute("SELECT * FROM user_music_playlists WHERE id = ? AND user_id = ?", (pl_id, user["id"]))
+                pl = cur.fetchone()
+                if not pl:
+                    self.send_error_json("Playlist not found", 404)
+                    return
+                cur.execute("UPDATE user_music_playlists SET is_active = 0 WHERE user_id = ?", (user["id"],))
+                cur.execute("UPDATE user_music_playlists SET is_active = 1 WHERE id = ? AND user_id = ?", (pl_id, user["id"]))
+                conn.commit()
+                pl_dict = dict(pl)
+                pl_dict["is_active"] = 1
+                self.send_json({"success": True, "playlist": pl_dict})
+                return
+
+            # 12. /api/music/preferences (Toggle page background music autoplay preference)
+            if path == "/api/music/preferences":
+                if not user:
+                    self.send_error_json("Unauthorized", 401)
+                    return
+                autoplay = 1 if body.get("music_autoplay", True) else 0
+                cur.execute("UPDATE users SET music_autoplay = ? WHERE id = ?", (autoplay, user["id"]))
+                conn.commit()
+                self.send_json({"success": True, "music_autoplay": bool(autoplay)})
+                return
 
             self.send_error_json("Not found", 404)
         finally:
@@ -2992,6 +3519,7 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                 (r"^/api/pitch_comments/(\d+)$", "pitch_comments", "delete_pitch_comment"),
                 (r"^/api/media_comments/(\d+)$", "media_comments", "delete_media_comment"),
                 (r"^/api/actor_comments/(\d+)$", "actor_comments", "delete_actor_comment"),
+                (r"^/api/quiz_comments/(\d+)$", "quiz_comments", "delete_quiz_comment"),
             ]
             for pattern, table, log_act in comment_table_map:
                 m_dc = re.match(pattern, path)
@@ -3066,6 +3594,53 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                 slot = m_spot_del.group(1)
                 cur.execute("DELETE FROM weekly_spotlights WHERE slot = ?", (slot,))
                 self.log_moderation(user["id"], "delete_spotlight", f"Deleted {slot} of the week spotlight", conn=conn)
+                conn.commit()
+                self.send_json({"success": True})
+                return
+
+            # 12. /api/quizzes/<id> (Author or Mod/Admin delete quiz)
+            m_qdel = re.match(r"^/api/quizzes/(\d+)$", path)
+            if m_qdel:
+                if not user:
+                    self.send_error_json("Unauthorized", 401)
+                    return
+                qz_id = int(m_qdel.group(1))
+                cur.execute("SELECT author_id, title FROM quizzes WHERE id = ?", (qz_id,))
+                qz = cur.fetchone()
+                if not qz:
+                    self.send_error_json("Quiz not found", 404)
+                    return
+                if qz["author_id"] != user["id"] and user["role"] not in ("admin", "moderator"):
+                    self.send_error_json("Permission denied", 403)
+                    return
+                cur.execute("DELETE FROM quizzes WHERE id = ?", (qz_id,))
+                if user["role"] in ("admin", "moderator") and qz["author_id"] != user["id"]:
+                    self.log_moderation(user["id"], "delete_quiz", f"Deleted quiz '{qz['title']}' (ID {qz_id})", conn=conn)
+                conn.commit()
+                self.send_json({"success": True})
+                return
+
+            # 13. /api/music/links/<provider> (Unlink Spotify / Apple Music / YouTube Music)
+            m_mlink_del = re.match(r"^/api/music/links/(spotify|apple_music|youtube_music)$", path)
+            if m_mlink_del:
+                if not user:
+                    self.send_error_json("Unauthorized", 401)
+                    return
+                prov = m_mlink_del.group(1)
+                cur.execute("UPDATE user_music_links SET is_connected = 0, profile_url = '' WHERE user_id = ? AND provider = ?", (user["id"], prov))
+                cur.execute("UPDATE user_music_playlists SET is_active = 0 WHERE user_id = ? AND provider = ?", (user["id"], prov))
+                conn.commit()
+                self.send_json({"success": True})
+                return
+
+            # 14. /api/music/playlists/<id> (Delete saved playlist)
+            m_mpl_del = re.match(r"^/api/music/playlists/(\d+)$", path)
+            if m_mpl_del:
+                if not user:
+                    self.send_error_json("Unauthorized", 401)
+                    return
+                pl_id = int(m_mpl_del.group(1))
+                cur.execute("DELETE FROM user_music_playlists WHERE id = ? AND user_id = ?", (pl_id, user["id"]))
                 conn.commit()
                 self.send_json({"success": True})
                 return

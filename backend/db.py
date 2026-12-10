@@ -485,6 +485,74 @@ def init_db():
         added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         UNIQUE (list_id, media_id)
     );
+
+    CREATE TABLE IF NOT EXISTS quizzes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        description TEXT DEFAULT '',
+        topic_type TEXT DEFAULT 'custom', -- 'media', 'actor', 'tag', 'custom'
+        topic_label TEXT DEFAULT '',
+        media_id INTEGER REFERENCES media_items(id) ON DELETE SET NULL,
+        actor_id INTEGER REFERENCES actors(id) ON DELETE SET NULL,
+        cover_image_url TEXT DEFAULT '',
+        plays_count INTEGER DEFAULT 0,
+        is_edited INTEGER DEFAULT 0,
+        edited_at TIMESTAMP DEFAULT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS quiz_questions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        quiz_id INTEGER NOT NULL REFERENCES quizzes(id) ON DELETE CASCADE,
+        question_order INTEGER NOT NULL DEFAULT 0,
+        question_text TEXT NOT NULL,
+        image_url TEXT DEFAULT '',
+        options_json TEXT NOT NULL,
+        correct_index INTEGER NOT NULL DEFAULT 0,
+        explanation TEXT DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS quiz_attempts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        quiz_id INTEGER NOT NULL REFERENCES quizzes(id) ON DELETE CASCADE,
+        user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        score INTEGER NOT NULL,
+        total_questions INTEGER NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS quiz_comments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        quiz_id INTEGER NOT NULL REFERENCES quizzes(id) ON DELETE CASCADE,
+        author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        content TEXT NOT NULL,
+        is_edited INTEGER DEFAULT 0,
+        edited_at TIMESTAMP DEFAULT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS user_music_links (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        provider TEXT NOT NULL, -- 'spotify', 'apple_music', 'youtube_music'
+        account_label TEXT DEFAULT '',
+        profile_url TEXT DEFAULT '',
+        is_connected INTEGER DEFAULT 1,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (user_id, provider)
+    );
+
+    CREATE TABLE IF NOT EXISTS user_music_playlists (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        provider TEXT NOT NULL, -- 'spotify', 'apple_music', 'youtube_music'
+        title TEXT NOT NULL,
+        playlist_url TEXT NOT NULL,
+        embed_url TEXT NOT NULL,
+        is_active INTEGER DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
     """)
 
     # Weekly Spotlights (Romantic Movie of the Week & Romantic Drama of the Week)
@@ -552,6 +620,7 @@ def init_db():
         ("provider_subject", "TEXT DEFAULT ''"),
         ("email_hash", "TEXT DEFAULT ''"),
         ("email_encrypted", "TEXT DEFAULT ''"),
+        ("music_autoplay", "INTEGER DEFAULT 1"),
     ]
     for col_name, col_def in user_migrations:
         if col_name not in existing_user_cols:
@@ -672,6 +741,9 @@ def init_db():
                 "https://images.unsplash.com/photo-1518199266791-5375a83190b7?auto=format&fit=crop&w=1200&q=80",
                 "Hopeless Romantics Club Administrator. \u2654 \u2665\ufe0e"
             ))
+
+    # Populate starter quizzes on existing DBs if none exist yet
+    _seed_sample_quizzes(cur)
 
     conn.commit()
     conn.close()
@@ -1170,9 +1242,107 @@ def seed_db():
             user_ids["admin"]
         ))
 
+    # 14. Seed Sample Community Quizzes for Games Page
+    _seed_sample_quizzes(cur, user_ids, media_ids, actor_ids)
+
     conn.commit()
     conn.close()
     print("Database seeding completed successfully!")
+
+def _seed_sample_quizzes(cur, user_ids=None, media_ids=None, actor_ids=None):
+    cur.execute("SELECT COUNT(*) FROM quizzes")
+    if cur.fetchone()[0] > 0:
+        return
+    if not user_ids:
+        cur.execute("SELECT id, username FROM users LIMIT 10")
+        user_ids = {r["username"]: r["id"] for r in cur.fetchall()}
+    author_id = user_ids.get("charlotte_hearts") or user_ids.get("admin") or next(iter(user_ids.values()), None)
+    if not author_id:
+        return
+    if not media_ids:
+        cur.execute("SELECT id, title FROM media_items LIMIT 20")
+        media_ids = {r["title"]: r["id"] for r in cur.fetchall()}
+
+    harry_id = media_ids.get("When Harry Met Sally...")
+    cur.execute("""
+        INSERT INTO quizzes (author_id, title, description, topic_type, topic_label, media_id, cover_image_url)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+    """, (
+        author_id,
+        "Golden Era Rom-Com Quote & Scene Challenge",
+        "Test your memory on iconic 90s and 2000s romantic comedy moments, New Year's confessions, and bookstore meet-cutes!",
+        "media" if harry_id else "custom",
+        "When Harry Met Sally..." if harry_id else "Classic Rom-Coms",
+        harry_id,
+        "https://images.unsplash.com/photo-1518199266791-5375a83190b7?auto=format&fit=crop&w=800&q=80"
+    ))
+    q1_id = cur.lastrowid
+    q1_questions = [
+        (
+            0,
+            "Which holiday brings Harry and Sally together for his famous speech about wanting the rest of your life to start as soon as possible?",
+            "https://images.unsplash.com/photo-1467810563316-b5476525c0f9?auto=format&fit=crop&w=700&q=80",
+            json.dumps(["Thanksgiving Eve", "New Year's Eve", "Valentine's Day", "Christmas Eve"]),
+            1,
+            "Harry sprints across Manhattan on New Year's Eve to confess his love!"
+        ),
+        (
+            1,
+            "In Notting Hill, Anna Scott famously stands in William Thacker's bookshop and says: 'I'm also just a girl, standing in front of a boy...'",
+            "https://images.unsplash.com/photo-1507842217343-583bb7270b66?auto=format&fit=crop&w=700&q=80",
+            json.dumps(["...waiting for rain.", "...asking him to love her.", "...buying a travel guide.", "...looking for coffee."]),
+            1,
+            "One of the most quoted lines in British romantic comedy history."
+        ),
+        (
+            2,
+            "Which flower-themed poem does Kat Stratford read through tears in '10 Things I Hate About You'?",
+            "https://images.unsplash.com/photo-1455390582262-044cdead277a?auto=format&fit=crop&w=700&q=80",
+            json.dumps(["A Shakespearean sonnet adaptation", "A French haiku", "An acoustic song", "A breakup letter"]),
+            0,
+            "Inspired by Sonnet 141, Kat reads her poem right in English class."
+        ),
+    ]
+    for order_i, q_txt, img_u, opts_j, c_idx, expl in q1_questions:
+        cur.execute("""
+            INSERT INTO quiz_questions (quiz_id, question_order, question_text, image_url, options_json, correct_index, explanation)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (q1_id, order_i, q_txt, img_u, opts_j, c_idx, expl))
+
+    cur.execute("""
+        INSERT INTO quizzes (author_id, title, description, topic_type, topic_label, cover_image_url)
+        VALUES (?, ?, ?, 'tag', ?, ?)
+    """, (
+        user_ids.get("kdrama_queen") or author_id,
+        "How Well Do You Know Enemies to Lovers & K-Drama Tropes?",
+        "From rainy umbrella rescues to fake dating contracts — see if you're a certified Hopeless Romantic.",
+        "Enemies to Lovers",
+        "https://images.unsplash.com/photo-1516589178581-6cd7833ae3b2?auto=format&fit=crop&w=800&q=80"
+    ))
+    q2_id = cur.lastrowid
+    q2_questions = [
+        (
+            0,
+            "What classic rom-com weather event almost guarantees a coat-sharing or umbrella-tilt moment?",
+            "https://images.unsplash.com/photo-1515694346937-94d85e41e6f0?auto=format&fit=crop&w=700&q=80",
+            json.dumps(["Sudden downpour", "Light fog", "Afternoon breeze", "Heatwave"]),
+            0,
+            "Sudden rainstorms practically power half of all K-drama romance cinematography."
+        ),
+        (
+            1,
+            "When two characters sign a fake relationship agreement, which rule is ALWAYS broken by episode 6?",
+            "https://images.unsplash.com/photo-1511988617509-a57c8a288659?auto=format&fit=crop&w=700&q=80",
+            json.dumps(["No catching real feelings", "No splitting dessert", "No texting after midnight", "No borrowing playlists"]),
+            0,
+            "'Rule #1: Do not fall in love' never survives past the midpoint."
+        ),
+    ]
+    for order_i, q_txt, img_u, opts_j, c_idx, expl in q2_questions:
+        cur.execute("""
+            INSERT INTO quiz_questions (quiz_id, question_order, question_text, image_url, options_json, correct_index, explanation)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (q2_id, order_i, q_txt, img_u, opts_j, c_idx, expl))
 
 if __name__ == "__main__":
     init_db()

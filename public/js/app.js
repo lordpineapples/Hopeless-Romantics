@@ -43,6 +43,12 @@ class HPLRApp {
     // Chat state
     this.conversations = [];
     this.activeConvoId = null;
+
+    // Games / Quiz state
+    this.quizTopicFilter = 'all';
+    this.quizDraftQuestions = [];
+    this.activeQuizPlay = null;
+    this.currentPageMusic = null;
     this.chatPollInterval = null;
 
     // Rating modal state
@@ -450,6 +456,7 @@ class HPLRApp {
   }
 
   navigate(viewName, updateHash = true) {
+    if (viewName === 'movies-tv') viewName = 'rankings';
     if (viewName === 'admin' && (!this.currentUser || (this.currentUser.role !== 'admin' && this.currentUser.role !== 'moderator'))) {
       this.showToast('Staff credentials required.');
       return;
@@ -483,6 +490,7 @@ class HPLRApp {
     if (viewName === 'search') this.performGlobalSearch(this.searchQuery);
     if (viewName === 'boards') this.loadBoards();
     if (viewName === 'studio') this.loadPitches();
+    if (viewName === 'games') this.loadQuizzes();
     if (viewName === 'messages') this.loadConversations();
     if (viewName === 'admin') this.loadAdminHub();
   }
@@ -628,7 +636,8 @@ class HPLRApp {
       thread_comment: '✎ Edit Reply',
       pitch_comment: '✎ Edit Feedback Comment',
       media_comment: '✎ Edit Comment',
-      actor_comment: '✎ Edit Fan Comment'
+      actor_comment: '✎ Edit Fan Comment',
+      quiz_comment: '✎ Edit Quiz Comment'
     };
     titleHeader.innerText = labelMap[kind] || '✎ Edit';
 
@@ -670,6 +679,7 @@ class HPLRApp {
       pitch_comment: { url: `/pitch_comments/${t.id}`, body: { content } },
       media_comment: { url: `/media_comments/${t.id}`, body: { content } },
       actor_comment: { url: `/actor_comments/${t.id}`, body: { content } },
+      quiz_comment: { url: `/quiz_comments/${t.id}`, body: { content } },
     };
     const cfg = routeMap[t.kind];
     if (!cfg) return;
@@ -696,6 +706,8 @@ class HPLRApp {
         await this.loadPitches(this.pitchesSort);
       } else if (t.kind === 'pitch_comment') {
         await this.viewPitchDetail(t.parentId);
+      } else if (t.kind === 'quiz_comment') {
+        await this.openPlayQuizModal(t.parentId);
       }
     } catch (err) {
       alert(err.message);
@@ -1004,6 +1016,9 @@ class HPLRApp {
       this.showMediaDetail(targetId);
     } else if (targetType === 'actor') {
       this.showActorDetail(targetId);
+    } else if (targetType === 'quiz') {
+      this.navigate('games');
+      this.openPlayQuizModal(targetId);
     } else if (targetType === 'conversation') {
       this.activeConvoId = targetId;
       this.navigate('messages');
@@ -3354,6 +3369,7 @@ class HPLRApp {
       if (isOwnProfile) {
         actionsHtml = `
           <button class="btn btn-secondary btn-sm" onclick="app.openEditProfileModal()">✎ Edit Profile</button>
+          <button class="btn btn-outline-pink btn-sm" onclick="app.openSettingsModal('music')">♫ Page Music</button>
         `;
       } else if (this.currentUser) {
         actionsHtml = `
@@ -3376,6 +3392,32 @@ class HPLRApp {
         : '';
 
       const safeUserAttr = this.escapeHtml(u.username).replace(/'/g, "\\'");
+      const activePlaylist = u.active_music_playlist || null;
+      const connectedApps = u.connected_music_apps || [];
+      const providerLabels = { spotify: 'Spotify', apple_music: 'Apple Music', youtube_music: 'YouTube Music' };
+      const connectedNames = connectedApps.map(a => providerLabels[a.provider] || a.provider).join(' • ');
+
+      const profileMusicHtml = activePlaylist ? `
+        <div class="profile-music-bar">
+          <span style="color: var(--pink-primary); font-weight: 800;">♫ ${this.escapeHtml(providerLabels[activePlaylist.provider] || activePlaylist.provider)}</span>
+          <span style="font-weight: 700;">${this.escapeHtml(activePlaylist.title)}</span>
+          <button type="button" class="btn btn-primary btn-sm" style="padding: 0.16rem 0.55rem; font-size: 0.72rem;" onclick="app.playUserPageMusic('${safeUserAttr}')">▶︎ Play</button>
+          <button type="button" class="btn btn-secondary btn-sm" style="padding: 0.16rem 0.5rem; font-size: 0.72rem;" onclick="app.closeBackgroundMusicDock()">❚❚ Stop</button>
+          ${isOwnProfile ? `<button type="button" class="btn btn-secondary btn-sm" style="padding: 0.16rem 0.5rem; font-size: 0.72rem;" onclick="app.openSettingsModal('music')">Change</button>` : ''}
+        </div>
+      ` : (isOwnProfile ? `
+        <div class="profile-music-bar" style="opacity: 0.88;">
+          <span>♫ ${connectedNames ? `Linked: ${this.escapeHtml(connectedNames)} —` : 'No page soundtrack set —'}</span>
+          <button type="button" class="btn btn-outline-pink btn-sm" style="padding: 0.15rem 0.55rem; font-size: 0.72rem;" onclick="app.openSettingsModal('music')">+ Link Music &amp; Choose Playlist</button>
+        </div>
+      ` : '');
+
+      this._lastProfileMusicPayload = activePlaylist ? {
+        username: u.username,
+        display_name: u.display_name || u.username,
+        autoplay: u.music_autoplay !== false,
+        playlist: activePlaylist
+      } : null;
 
       container.innerHTML = `
         <div class="profile-hero-card">
@@ -3427,6 +3469,7 @@ class HPLRApp {
                     </div>
                   </div>
                 </div>
+                ${profileMusicHtml}
               </div>
             </div>
           </div>
@@ -3448,6 +3491,9 @@ class HPLRApp {
         </div>
       `;
 
+      if (activePlaylist && u.music_autoplay !== false) {
+        this.showBackgroundMusicDock(u.display_name || u.username, u.username, activePlaylist, true);
+      }
       this.switchProfileTab('watchlist');
     } catch (err) {
       container.innerHTML = `<p style="color: var(--text-danger);">Failed to load user profile: ${err.message}</p>`;
@@ -4807,7 +4853,7 @@ class HPLRApp {
     this.settingsTab = tab;
     const modal = document.getElementById('modal-settings');
     const tabs = modal.querySelectorAll('.settings-tab-btn');
-    const tabMap = ['account', 'general', 'notifications', 'security'];
+    const tabMap = ['account', 'general', 'notifications', 'music', 'security'];
     tabs.forEach((btn, idx) => {
       btn.classList.toggle('active', tabMap[idx] === tab);
     });
@@ -4939,6 +4985,9 @@ class HPLRApp {
           </div>
         </div>
       `;
+    } else if (this.settingsTab === 'music') {
+      body.innerHTML = `<p style="color: var(--text-dim); padding: 1.5rem; text-align: center;">Loading linked music apps &amp; playlists...</p>`;
+      this.renderMusicSettingsTab();
     } else if (this.settingsTab === 'security') {
       body.innerHTML = `
         <form onsubmit="app.saveSettingsSecurity(event)">
@@ -5069,6 +5118,823 @@ class HPLRApp {
     } catch (err) {
       alert(err.message);
     }
+  }
+
+  // ==========================================================================
+  // GAMES & CUSTOM QUIZZES PAGE
+  // ==========================================================================
+  setQuizTopicFilter(topicType, btnEl) {
+    this.quizTopicFilter = topicType;
+    document.querySelectorAll('[data-qtopic]').forEach(b => b.classList.remove('active'));
+    if (btnEl) btnEl.classList.add('active');
+    this.loadQuizzes();
+  }
+
+  async loadQuizzes() {
+    const container = document.getElementById('quizzes-grid-container');
+    if (!container) return;
+    const q = (document.getElementById('quizzes-search-input')?.value || '').trim();
+    const sort = document.getElementById('quizzes-sort-select')?.value || 'newest';
+    try {
+      const res = await this.request(`/quizzes?topic_type=${encodeURIComponent(this.quizTopicFilter)}&q=${encodeURIComponent(q)}&sort=${encodeURIComponent(sort)}`);
+      const quizzes = res.quizzes || [];
+      if (quizzes.length === 0) {
+        container.innerHTML = `
+          <div class="glass-card" style="grid-column: 1 / -1; text-align: center; padding: 3rem;">
+            <div style="font-size: 2.2rem; color: var(--pink-primary); margin-bottom: 0.5rem;">✪</div>
+            <h3 style="color: var(--text-heading); margin-bottom: 0.35rem;">No quizzes matched yet</h3>
+            <p style="color: var(--text-dim); margin-bottom: 1rem;">Create the first community quiz on any movie, actor, tag, or romantic topic!</p>
+            <button class="btn btn-primary btn-sm" onclick="app.openQuizBuilderModal()">Create a Quiz ✎</button>
+          </div>
+        `;
+        return;
+      }
+
+      const typeNames = { media: 'Movie / TV', actor: 'Actor', tag: 'Tag', custom: 'Topic' };
+      container.innerHTML = quizzes.map(qz => {
+        const cover = qz.cover_image_url || 'https://images.unsplash.com/photo-1518199266791-5375a83190b7?auto=format&fit=crop&w=600&q=80';
+        const topicText = qz.topic_label || qz.media_title || qz.actor_name || typeNames[qz.topic_type] || 'Custom Quiz';
+        const isOwner = this.currentUser && this.currentUser.id === qz.author_id;
+        const canEdit = isOwner || (this.currentUser && this.currentUser.role === 'admin');
+        const canDel = isOwner || (this.currentUser && (this.currentUser.role === 'admin' || this.currentUser.role === 'moderator'));
+        const safeAuthor = this.escapeHtml(qz.author_username || '').replace(/'/g, "\\'");
+
+        return `
+          <div class="quiz-card">
+            <div class="quiz-cover-box" style="cursor: pointer;" onclick="app.openPlayQuizModal(${qz.id})">
+              <img src="${this.escapeHtml(cover)}" class="quiz-cover-img" alt="${this.escapeHtml(qz.title)}">
+              <span class="quiz-topic-badge">${this.escapeHtml(typeNames[qz.topic_type] || 'Topic')}: ${this.escapeHtml(topicText)}</span>
+            </div>
+            <div style="padding: 1rem; display: flex; flex-direction: column; gap: 0.5rem; flex: 1;">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.4rem;">
+                <span style="font-size: 0.74rem; color: var(--text-dim); cursor: pointer;" onclick="app.viewProfile('${safeAuthor}')">
+                  By <strong style="color: var(--pink-soft);">@${this.escapeHtml(qz.author_username)}</strong>
+                </span>
+                <span style="font-size: 0.74rem; color: var(--text-dim);">${qz.question_count || 0} Qs • ${qz.plays_count || 0} plays</span>
+              </div>
+              <h3 style="font-size: 1.05rem; font-weight: 800; color: var(--text-heading); cursor: pointer;" onclick="app.openPlayQuizModal(${qz.id})">
+                ${this.escapeHtml(qz.title)} ${this.renderEditedBadge(qz)}
+              </h3>
+              <p style="font-size: 0.82rem; color: var(--text-muted); line-height: 1.45; flex: 1;">
+                ${this.formatMentionsHtml((qz.description || 'Test your knowledge!').slice(0, 140))}
+              </p>
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding-top: 0.55rem; border-top: 1px solid var(--border-subtle); flex-wrap: wrap;">
+                <div style="display: flex; align-items: center; gap: 0.4rem;">
+                  <button type="button" class="action-btn ${qz.user_liked ? 'active' : ''}" onclick="app.toggleLike('quiz', ${qz.id}, this)">
+                    <span>${qz.user_liked ? '♥︎' : '♡'}</span> <span>${qz.likes_count || 0}</span>
+                  </button>
+                  <span style="font-size: 0.78rem; color: var(--text-dim);">❝ ${qz.comments_count || 0}</span>
+                </div>
+                <div style="display: flex; gap: 0.4rem; align-items: center;">
+                  ${canEdit ? `<button type="button" class="btn btn-secondary btn-sm" onclick="app.openQuizBuilderModal(${qz.id})">✎ Edit</button>` : ''}
+                  ${canDel ? `<button type="button" class="btn btn-danger btn-sm" onclick="app.deleteQuiz(${qz.id})">✕</button>` : ''}
+                  <button type="button" class="btn btn-primary btn-sm" onclick="app.openPlayQuizModal(${qz.id})">Play Quiz ▶︎</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    } catch (err) {
+      container.innerHTML = `<p style="color: var(--text-danger);">Failed to load quizzes: ${this.escapeHtml(err.message)}</p>`;
+    }
+  }
+
+  async openQuizBuilderModal(quizId = null) {
+    if (!this.currentUser) {
+      this.openAuthModal('login');
+      return;
+    }
+    await this.ensureCatalogLoaded();
+    await this.ensureActorsLoaded();
+    try {
+      const tagsRes = await this.request('/tags');
+      this._cachedQuizTags = tagsRes.tags || [];
+    } catch (e) {
+      this._cachedQuizTags = this._cachedQuizTags || [];
+    }
+
+    document.getElementById('quiz-edit-id').value = quizId || '';
+    const titleEl = document.getElementById('quiz-builder-modal-title');
+    const submitBtn = document.getElementById('quiz-builder-submit-btn');
+
+    if (quizId) {
+      titleEl.innerText = '✎ Edit Quiz';
+      submitBtn.innerText = 'Save Quiz Changes ✓';
+      try {
+        const res = await this.request(`/quizzes/${quizId}?include_answers=1`);
+        const qz = res.quiz;
+        document.getElementById('quiz-title-input').value = qz.title || '';
+        document.getElementById('quiz-desc-input').value = qz.description || '';
+        document.getElementById('quiz-cover-input').value = qz.cover_image_url || '';
+        document.getElementById('quiz-topic-type').value = qz.topic_type || 'custom';
+        this.onQuizTopicTypeChange(qz);
+        this.quizDraftQuestions = (res.questions || []).map(q => ({
+          question_text: q.question_text || '',
+          image_url: q.image_url || '',
+          options: (q.options && q.options.length >= 2) ? [...q.options] : ['', '', '', ''],
+          correct_index: Number.isInteger(q.correct_index) ? q.correct_index : 0,
+          explanation: q.explanation || ''
+        }));
+      } catch (err) {
+        return alert(err.message);
+      }
+    } else {
+      titleEl.innerText = '✪ Create a Community Quiz';
+      submitBtn.innerText = 'Publish Quiz to Games ✪';
+      document.getElementById('quiz-title-input').value = '';
+      document.getElementById('quiz-desc-input').value = '';
+      document.getElementById('quiz-cover-input').value = '';
+      document.getElementById('quiz-topic-type').value = 'custom';
+      this.onQuizTopicTypeChange();
+      this.quizDraftQuestions = [
+        { question_text: '', image_url: '', options: ['', '', '', ''], correct_index: 0, explanation: '' },
+        { question_text: '', image_url: '', options: ['', '', '', ''], correct_index: 0, explanation: '' }
+      ];
+    }
+
+    this.renderQuizDraftQuestions();
+    document.getElementById('modal-quiz-builder').showModal();
+  }
+
+  onQuizTopicTypeChange(existingQuiz = null) {
+    const tType = document.getElementById('quiz-topic-type')?.value || 'custom';
+    const wrap = document.getElementById('quiz-topic-dynamic-wrap');
+    if (!wrap) return;
+
+    if (tType === 'media') {
+      const selId = existingQuiz ? existingQuiz.media_id : '';
+      const opts = (this.catalogItems || []).map(m =>
+        `<option value="${m.id}" ${Number(selId) === Number(m.id) ? 'selected' : ''}>${this.escapeHtml(m.title)} (${m.release_year || ''})</option>`
+      ).join('');
+      wrap.innerHTML = `
+        <label class="form-label">Select Movie / TV Show *</label>
+        <select id="quiz-topic-media-select" class="form-control">
+          <option value="">Choose title from catalog...</option>
+          ${opts}
+        </select>
+      `;
+    } else if (tType === 'actor') {
+      const selId = existingQuiz ? existingQuiz.actor_id : '';
+      const opts = (this.actors || []).map(a =>
+        `<option value="${a.id}" ${Number(selId) === Number(a.id) ? 'selected' : ''}>${this.escapeHtml(a.name)}</option>`
+      ).join('');
+      wrap.innerHTML = `
+        <label class="form-label">Select Actor / Actress *</label>
+        <select id="quiz-topic-actor-select" class="form-control">
+          <option value="">Choose actor...</option>
+          ${opts}
+        </select>
+      `;
+    } else if (tType === 'tag') {
+      const curLabel = existingQuiz ? (existingQuiz.topic_label || '') : '';
+      const dlOpts = (this._cachedQuizTags || []).map(t => `<option value="${this.escapeHtml(t)}">`).join('');
+      wrap.innerHTML = `
+        <label class="form-label">Tag / Trope *</label>
+        <input type="text" id="quiz-topic-custom-input" list="quiz-tags-datalist" class="form-control" value="${this.escapeHtml(curLabel)}" placeholder="Pick or type any tag (e.g. Enemies to Lovers)">
+        <datalist id="quiz-tags-datalist">${dlOpts}</datalist>
+      `;
+    } else {
+      const curLabel = existingQuiz ? (existingQuiz.topic_label || '') : '';
+      wrap.innerHTML = `
+        <label class="form-label">Custom Topic *</label>
+        <input type="text" id="quiz-topic-custom-input" class="form-control" value="${this.escapeHtml(curLabel)}" placeholder="e.g. Iconic Rain Kisses, 2000s Soundtracks...">
+      `;
+    }
+  }
+
+  addQuizQuestionDraft() {
+    if (this.quizDraftQuestions.length >= 30) {
+      return alert('Maximum 30 questions per quiz.');
+    }
+    this.quizDraftQuestions.push({
+      question_text: '',
+      image_url: '',
+      options: ['', '', '', ''],
+      correct_index: 0,
+      explanation: ''
+    });
+    this.renderQuizDraftQuestions();
+  }
+
+  removeQuizQuestionDraft(qIdx) {
+    if (this.quizDraftQuestions.length <= 1) {
+      return alert('A quiz needs at least 1 question.');
+    }
+    this.quizDraftQuestions.splice(qIdx, 1);
+    this.renderQuizDraftQuestions();
+  }
+
+  updateQuizDraftField(qIdx, field, val) {
+    if (!this.quizDraftQuestions[qIdx]) return;
+    this.quizDraftQuestions[qIdx][field] = val;
+    if (field === 'image_url') {
+      const prev = document.getElementById(`quiz-q-img-preview-${qIdx}`);
+      if (prev) {
+        if (val.trim()) {
+          prev.src = val.trim();
+          prev.style.display = 'block';
+        } else {
+          prev.style.display = 'none';
+        }
+      }
+    }
+  }
+
+  updateQuizDraftOption(qIdx, oIdx, val) {
+    if (!this.quizDraftQuestions[qIdx]) return;
+    this.quizDraftQuestions[qIdx].options[oIdx] = val;
+  }
+
+  addQuizDraftOption(qIdx) {
+    const q = this.quizDraftQuestions[qIdx];
+    if (!q || q.options.length >= 6) return;
+    q.options.push('');
+    this.renderQuizDraftQuestions();
+  }
+
+  removeQuizDraftOption(qIdx, oIdx) {
+    const q = this.quizDraftQuestions[qIdx];
+    if (!q || q.options.length <= 2) return;
+    q.options.splice(oIdx, 1);
+    if (q.correct_index >= q.options.length) q.correct_index = 0;
+    this.renderQuizDraftQuestions();
+  }
+
+  async uploadQuizQuestionImage(fileInput, qIdx) {
+    const file = fileInput && fileInput.files && fileInput.files[0];
+    if (!file) return;
+    const formData = new FormData();
+    formData.append('file', file);
+    try {
+      this.showToast(`Uploading question ${qIdx + 1} picture...`);
+      const res = await this.request('/upload', { method: 'POST', body: formData });
+      this.quizDraftQuestions[qIdx].image_url = res.url;
+      this.renderQuizDraftQuestions();
+      this.showToast(`Uploaded picture for Question ${qIdx + 1}! ♥︎`);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      fileInput.value = '';
+    }
+  }
+
+  renderQuizDraftQuestions() {
+    const container = document.getElementById('quiz-questions-builder-list');
+    if (!container) return;
+    container.innerHTML = this.quizDraftQuestions.map((q, qIdx) => {
+      const optsHtml = q.options.map((optVal, oIdx) => `
+        <div style="display: flex; align-items: center; gap: 0.45rem; margin-bottom: 0.4rem;">
+          <input type="radio" name="quiz-correct-${qIdx}" ${q.correct_index === oIdx ? 'checked' : ''} onchange="app.updateQuizDraftField(${qIdx}, 'correct_index', ${oIdx})" title="Mark as correct answer">
+          <input type="text" class="form-control" style="flex: 1; padding: 0.42rem 0.65rem; font-size: 0.84rem;" value="${this.escapeHtml(optVal)}" oninput="app.updateQuizDraftOption(${qIdx}, ${oIdx}, this.value)" placeholder="Answer choice ${oIdx + 1}${q.correct_index === oIdx ? ' (Correct Answer)' : ''}">
+          ${q.options.length > 2 ? `<button type="button" class="btn btn-secondary btn-sm" onclick="app.removeQuizDraftOption(${qIdx}, ${oIdx})" title="Remove option">✕</button>` : ''}
+        </div>
+      `).join('');
+
+      return `
+        <div class="quiz-question-draft">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.6rem;">
+            <strong style="color: var(--pink-soft); font-size: 0.92rem;">Question ${qIdx + 1}</strong>
+            <button type="button" class="btn btn-danger btn-sm" onclick="app.removeQuizQuestionDraft(${qIdx})">Remove</button>
+          </div>
+          <div class="form-group" style="margin-bottom: 0.65rem;">
+            <input type="text" class="form-control" value="${this.escapeHtml(q.question_text)}" oninput="app.updateQuizDraftField(${qIdx}, 'question_text', this.value)" placeholder="Type your quiz question here..." required>
+          </div>
+          <div class="form-group" style="margin-bottom: 0.7rem;">
+            <label class="form-label" style="font-size: 0.78rem;">Question Picture (Different image per question — URL or upload .jpeg, .png, .heif)</label>
+            <div class="image-input-row">
+              <input type="text" class="form-control" style="font-size: 0.82rem;" value="${this.escapeHtml(q.image_url)}" oninput="app.updateQuizDraftField(${qIdx}, 'image_url', this.value)" placeholder="Paste image/GIF URL or upload a file...">
+              <label class="upload-btn-label">&#x2295; Upload<input type="file" accept="image/*,.heif,.heic,.jpeg,.jpg,.png,.gif,.webp" style="display:none;" onchange="app.uploadQuizQuestionImage(this, ${qIdx})"></label>
+              ${q.image_url ? `<button type="button" class="btn btn-secondary btn-sm" onclick="app.updateQuizDraftField(${qIdx}, 'image_url', ''); app.renderQuizDraftQuestions();">Clear</button>` : ''}
+            </div>
+            <img id="quiz-q-img-preview-${qIdx}" src="${this.escapeHtml(q.image_url)}" class="quiz-draft-img-preview" style="display: ${q.image_url ? 'block' : 'none'};" alt="Question ${qIdx + 1} preview">
+          </div>
+          <div style="margin-bottom: 0.55rem;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.35rem;">
+              <label class="form-label" style="font-size: 0.78rem; margin: 0;">Answer Options (select radio button for correct answer)</label>
+              ${q.options.length < 6 ? `<button type="button" class="btn btn-secondary btn-sm" onclick="app.addQuizDraftOption(${qIdx})">+ Add Option</button>` : ''}
+            </div>
+            ${optsHtml}
+          </div>
+          <div>
+            <input type="text" class="form-control" style="font-size: 0.8rem; padding: 0.38rem 0.65rem;" value="${this.escapeHtml(q.explanation || '')}" oninput="app.updateQuizDraftField(${qIdx}, 'explanation', this.value)" placeholder="Optional fun fact / explanation shown after answering...">
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  async submitQuizForm(e) {
+    e.preventDefault();
+    const editId = document.getElementById('quiz-edit-id').value;
+    const title = document.getElementById('quiz-title-input').value.trim();
+    const description = document.getElementById('quiz-desc-input').value.trim();
+    const cover_image_url = document.getElementById('quiz-cover-input').value.trim();
+    const topic_type = document.getElementById('quiz-topic-type').value;
+
+    let topic_label = '';
+    let media_id = null;
+    let actor_id = null;
+    if (topic_type === 'media') {
+      const sel = document.getElementById('quiz-topic-media-select');
+      media_id = sel && sel.value ? parseInt(sel.value, 10) : null;
+      const found = (this.catalogItems || []).find(m => m.id === media_id);
+      topic_label = found ? found.title : '';
+      if (!media_id) return alert('Please select a movie or TV show.');
+    } else if (topic_type === 'actor') {
+      const sel = document.getElementById('quiz-topic-actor-select');
+      actor_id = sel && sel.value ? parseInt(sel.value, 10) : null;
+      const found = (this.actors || []).find(a => a.id === actor_id);
+      topic_label = found ? found.name : '';
+      if (!actor_id) return alert('Please select an actor.');
+    } else {
+      topic_label = (document.getElementById('quiz-topic-custom-input')?.value || '').trim();
+      if (!topic_label) return alert('Please enter a topic or tag for your quiz.');
+    }
+
+    const questions = this.quizDraftQuestions.map(q => ({
+      question_text: (q.question_text || '').trim(),
+      image_url: (q.image_url || '').trim(),
+      options: (q.options || []).map(o => o.trim()).filter(Boolean),
+      correct_index: q.correct_index || 0,
+      explanation: (q.explanation || '').trim()
+    }));
+
+    try {
+      if (editId) {
+        await this.request(`/quizzes/${editId}`, {
+          method: 'PUT',
+          body: { title, description, cover_image_url, topic_type, topic_label, media_id, actor_id, questions }
+        });
+        this.showToast('Quiz updated! ✓');
+      } else {
+        await this.request('/quizzes', {
+          method: 'POST',
+          body: { title, description, cover_image_url, topic_type, topic_label, media_id, actor_id, questions }
+        });
+        this.showToast('Quiz published to Games! ✪♥︎');
+      }
+      this.closeModal('modal-quiz-builder');
+      this.loadQuizzes();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async deleteQuiz(quizId) {
+    if (!confirm('Delete this quiz permanently?')) return;
+    try {
+      await this.request(`/quizzes/${quizId}`, { method: 'DELETE' });
+      this.showToast('Quiz deleted.');
+      this.loadQuizzes();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async openPlayQuizModal(quizId) {
+    const modal = document.getElementById('modal-play-quiz');
+    const body = document.getElementById('play-quiz-modal-body');
+    const titleEl = document.getElementById('play-quiz-modal-title');
+    body.innerHTML = `<p style="padding: 2rem; text-align: center; color: var(--text-dim);">Loading quiz...</p>`;
+    modal.showModal();
+
+    try {
+      const res = await this.request(`/quizzes/${quizId}`);
+      this.activeQuizPlay = {
+        quiz: res.quiz,
+        questions: res.questions || [],
+        comments: res.comments || [],
+        answers: {},
+        result: null
+      };
+      titleEl.innerText = `✪ ${res.quiz.title}`;
+      this.renderPlayQuizModal();
+    } catch (err) {
+      body.innerHTML = `<p style="color: var(--text-danger);">${this.escapeHtml(err.message)}</p>`;
+    }
+  }
+
+  selectQuizOption(qId, optIdx) {
+    if (!this.activeQuizPlay || this.activeQuizPlay.result) return;
+    this.activeQuizPlay.answers[qId] = optIdx;
+    this.renderPlayQuizModal();
+  }
+
+  async submitPlayQuiz() {
+    if (!this.activeQuizPlay) return;
+    const { quiz, questions, answers } = this.activeQuizPlay;
+    if (Object.keys(answers).length < questions.length) {
+      if (!confirm(`You answered ${Object.keys(answers).length} of ${questions.length} questions. Submit anyway?`)) return;
+    }
+    try {
+      const res = await this.request(`/quizzes/${quiz.id}/submit`, {
+        method: 'POST',
+        body: { answers }
+      });
+      this.activeQuizPlay.result = res;
+      this.renderPlayQuizModal();
+      this.loadQuizzes();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  replayActiveQuiz() {
+    if (!this.activeQuizPlay) return;
+    this.activeQuizPlay.answers = {};
+    this.activeQuizPlay.result = null;
+    this.renderPlayQuizModal();
+  }
+
+  renderPlayQuizModal() {
+    const state = this.activeQuizPlay;
+    const body = document.getElementById('play-quiz-modal-body');
+    if (!state || !body) return;
+    const { quiz, questions, comments, answers, result } = state;
+
+    const resultBanner = result ? `
+      <div class="quiz-score-banner">
+        <div style="font-size: 2rem; font-weight: 800; color: var(--pink-primary);">${result.score} / ${result.total} (${result.percentage}%)</div>
+        <div style="font-size: 1.15rem; font-weight: 800; color: var(--text-heading); margin-top: 0.25rem;">${this.escapeHtml(result.verdict)}</div>
+        <div style="margin-top: 0.85rem; display: flex; gap: 0.6rem; justify-content: center; flex-wrap: wrap;">
+          <button type="button" class="btn btn-primary btn-sm" onclick="app.replayActiveQuiz()">↻ Play Again</button>
+        </div>
+      </div>
+    ` : '';
+
+    const resMap = {};
+    if (result && result.results) {
+      result.results.forEach(r => { resMap[r.question_id] = r; });
+    }
+
+    const qHtml = questions.map((q, idx) => {
+      const rInfo = resMap[q.id];
+      const chosen = answers[q.id];
+      const optsHtml = (q.options || []).map((opt, oIdx) => {
+        let cls = 'quiz-option-btn';
+        if (rInfo) {
+          if (oIdx === rInfo.correct_index) cls += ' correct';
+          else if (oIdx === rInfo.selected_index && !rInfo.is_correct) cls += ' wrong';
+        } else if (chosen === oIdx) {
+          cls += ' selected';
+        }
+        return `
+          <button type="button" class="${cls}" ${rInfo ? 'disabled' : ''} onclick="app.selectQuizOption(${q.id}, ${oIdx})">
+            <span style="width: 22px; text-align: center; font-weight: 800; color: var(--pink-primary);">${String.fromCharCode(65 + oIdx)}.</span>
+            <span>${this.escapeHtml(opt)}</span>
+          </button>
+        `;
+      }).join('');
+
+      return `
+        <div class="surface-card" style="margin-bottom: 1rem;">
+          <div style="font-size: 0.78rem; font-weight: 800; color: var(--pink-soft); text-transform: uppercase; margin-bottom: 0.35rem;">Question ${idx + 1} of ${questions.length}</div>
+          <h4 style="font-size: 1.05rem; color: var(--text-heading); line-height: 1.4;">${this.escapeHtml(q.question_text)}</h4>
+          ${q.image_url ? `<img src="${this.escapeHtml(q.image_url)}" class="quiz-play-q-img" alt="Question ${idx + 1} visual">` : ''}
+          <div style="display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.8rem;">
+            ${optsHtml}
+          </div>
+          ${rInfo && rInfo.explanation ? `<div style="margin-top: 0.75rem; padding: 0.65rem 0.85rem; border-radius: var(--radius-sm); background: var(--bg-surface-subtle); font-size: 0.84rem; color: var(--text-muted);">✦ ${this.escapeHtml(rInfo.explanation)}</div>` : ''}
+        </div>
+      `;
+    }).join('');
+
+    const commentsHtml = (comments || []).map(c => {
+      const isAuthor = this.currentUser && this.currentUser.id === c.author_id;
+      const canDel = isAuthor || (this.currentUser && (this.currentUser.role === 'admin' || this.currentUser.role === 'moderator'));
+      if (isAuthor) {
+        this.registerEditableItem('quiz_comment', c.id, { content: c.content, parentId: quiz.id });
+      }
+      return `
+        <div class="comment-row" style="padding: 0.65rem 0; border-bottom: 1px solid var(--border-subtle);">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;">
+            <strong style="font-size: 0.84rem; color: var(--text-heading);">@${this.escapeHtml(c.author_username)} ${this.renderEditedBadge(c)}</strong>
+            <div style="display: flex; gap: 0.35rem;">
+              ${isAuthor ? `<button type="button" class="btn btn-secondary btn-sm" onclick="app.openEditContentModal('quiz_comment', ${c.id})">✎</button>` : ''}
+              ${canDel ? `<button type="button" class="btn btn-danger btn-sm" onclick="app.deleteQuizComment(${c.id}, ${quiz.id})">✕</button>` : ''}
+            </div>
+          </div>
+          <div style="font-size: 0.86rem; color: var(--text-main); margin-top: 0.25rem;">${this.formatMentionsHtml(c.content)}</div>
+        </div>
+      `;
+    }).join('');
+
+    body.innerHTML = `
+      <div style="margin-bottom: 1rem;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.5rem;">
+          <span class="trope-tag">${this.escapeHtml(quiz.topic_label || quiz.media_title || quiz.actor_name || 'Quiz')}</span>
+          <button type="button" class="action-btn ${quiz.user_liked ? 'active' : ''}" onclick="app.toggleLike('quiz', ${quiz.id}, this)">
+            <span>${quiz.user_liked ? '♥︎' : '♡'}</span> <span>${quiz.likes_count || 0}</span>
+          </button>
+        </div>
+        ${quiz.description ? `<p style="font-size: 0.9rem; color: var(--text-muted);">${this.formatMentionsHtml(quiz.description)}</p>` : ''}
+      </div>
+      ${resultBanner}
+      ${qHtml}
+      ${!result ? `<button type="button" class="btn btn-primary" style="width: 100%; margin-bottom: 1.5rem;" onclick="app.submitPlayQuiz()">Submit Quiz Answers ✪</button>` : ''}
+      <div style="margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border-subtle);">
+        <h4 style="font-size: 0.95rem; color: var(--text-heading); margin-bottom: 0.65rem;">❝ Quiz Comments (${comments.length})</h4>
+        <form onsubmit="app.submitQuizComment(event, ${quiz.id})" style="display: flex; gap: 0.5rem; margin-bottom: 0.85rem;">
+          <input type="text" id="quiz-comment-input" class="form-control" data-mentions="true" placeholder="Share your score or tag friends (@username)..." required>
+          <button type="submit" class="btn btn-primary btn-sm">Comment</button>
+        </form>
+        <div>${commentsHtml || `<p style="font-size: 0.82rem; color: var(--text-dim);">No comments yet. Share your score!</p>`}</div>
+      </div>
+    `;
+  }
+
+  async submitQuizComment(e, quizId) {
+    e.preventDefault();
+    if (!this.currentUser) {
+      this.openAuthModal('login');
+      return;
+    }
+    const input = document.getElementById('quiz-comment-input');
+    const content = input ? input.value.trim() : '';
+    if (!content) return;
+    try {
+      await this.request(`/quizzes/${quizId}/comments`, { method: 'POST', body: { content } });
+      await this.openPlayQuizModal(quizId);
+      this.loadQuizzes();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async deleteQuizComment(commentId, quizId) {
+    try {
+      await this.request(`/quiz_comments/${commentId}`, { method: 'DELETE' });
+      await this.openPlayQuizModal(quizId);
+      this.loadQuizzes();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  // ==========================================================================
+  // LINKED MUSIC APPS & BACKGROUND PAGE PLAYER
+  // ==========================================================================
+  async renderMusicSettingsTab() {
+    const body = document.getElementById('settings-tab-body');
+    if (!body) return;
+    try {
+      const res = await this.request('/music/me');
+      const links = res.links || [];
+      const playlists = res.playlists || [];
+      const autoplay = res.music_autoplay !== false;
+      const meta = {
+        spotify: { name: 'Spotify', icon: '♫', placeholder: 'Spotify display name / handle', urlHint: 'https://open.spotify.com/playlist/...' },
+        apple_music: { name: 'Apple Music', icon: '', placeholder: 'Apple Music @handle or name', urlHint: 'https://music.apple.com/us/playlist/...' },
+        youtube_music: { name: 'YouTube Music', icon: '▶︎', placeholder: 'YouTube Music channel / handle', urlHint: 'https://music.youtube.com/playlist?list=...' }
+      };
+
+      const providersHtml = links.map(lk => {
+        const m = meta[lk.provider] || { name: lk.provider, icon: '♫', placeholder: 'Account handle' };
+        const linked = Boolean(lk.is_connected);
+        return `
+          <div class="music-provider-card ${linked ? 'connected' : ''}">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <strong style="color: var(--text-heading); font-size: 0.92rem;">${m.icon} ${m.name}</strong>
+              <span class="trope-tag" style="font-size: 0.68rem;">${linked ? '✓ Linked' : 'Not Linked'}</span>
+            </div>
+            <input type="text" id="music-link-label-${lk.provider}" class="form-control" style="padding: 0.38rem 0.6rem; font-size: 0.8rem;" value="${this.escapeHtml(lk.account_label || '')}" placeholder="${m.placeholder}">
+            <input type="url" id="music-link-url-${lk.provider}" class="form-control" style="padding: 0.38rem 0.6rem; font-size: 0.8rem;" value="${this.escapeHtml(lk.profile_url || '')}" placeholder="Account URL (optional)">
+            <div style="display: flex; gap: 0.4rem;">
+              <button type="button" class="btn btn-primary btn-sm" style="flex: 1;" onclick="app.linkMusicProvider('${lk.provider}')">${linked ? 'Update Link' : 'Link Account'}</button>
+              ${linked ? `<button type="button" class="btn btn-secondary btn-sm" onclick="app.unlinkMusicProvider('${lk.provider}')">Unlink</button>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      const playlistsHtml = playlists.length > 0 ? playlists.map(pl => {
+        const pname = (meta[pl.provider] && meta[pl.provider].name) || pl.provider;
+        const active = Boolean(pl.is_active);
+        return `
+          <div class="music-playlist-row ${active ? 'active-track' : ''}">
+            <div style="min-width: 0; flex: 1;">
+              <div style="font-weight: 800; color: var(--text-heading); font-size: 0.9rem;">${this.escapeHtml(pl.title)}</div>
+              <div style="font-size: 0.76rem; color: var(--text-dim);">${pname}${active ? ' • Playing on your page ♥︎' : ''}</div>
+            </div>
+            <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
+              ${active
+                ? `<button type="button" class="btn btn-secondary btn-sm" onclick="app.stopOwnPageMusic()">❚❚ Clear Active</button>`
+                : `<button type="button" class="btn btn-primary btn-sm" onclick="app.activateMusicPlaylist(${pl.id})">▶︎ Set on My Page</button>`
+              }
+              <button type="button" class="btn btn-danger btn-sm" onclick="app.deleteMusicPlaylist(${pl.id})">✕</button>
+            </div>
+          </div>
+        `;
+      }).join('') : `<p style="font-size: 0.82rem; color: var(--text-dim);">No playlists saved yet. Add a playlist from Spotify, Apple Music, or YouTube Music below!</p>`;
+
+      body.innerHTML = `
+        <div>
+          <h4 style="font-size: 0.95rem; font-weight: 800; color: var(--text-heading); margin-bottom: 0.35rem;">1. Link Your Music App Accounts</h4>
+          <p style="font-size: 0.78rem; color: var(--text-dim); margin-bottom: 0.75rem;">Connect your Spotify, Apple Music, or YouTube Music account to showcase your romantic soundtrack on your profile page.</p>
+          <div class="music-provider-grid">${providersHtml}</div>
+
+          <h4 style="font-size: 0.95rem; font-weight: 800; color: var(--text-heading); margin-bottom: 0.45rem;">2. Add a Playlist for Page Background Music</h4>
+          <form onsubmit="app.saveMusicPlaylist(event)" style="background: var(--bg-surface-subtle); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 0.85rem; margin-bottom: 1rem;">
+            <div style="display: grid; grid-template-columns: 0.9fr 1.3fr; gap: 0.65rem; margin-bottom: 0.6rem;">
+              <div>
+                <label class="form-label" style="font-size: 0.78rem;">Music App *</label>
+                <select id="music-playlist-provider" class="form-control" style="font-size: 0.82rem;">
+                  <option value="spotify">Spotify</option>
+                  <option value="apple_music">Apple Music</option>
+                  <option value="youtube_music">YouTube Music</option>
+                </select>
+              </div>
+              <div>
+                <label class="form-label" style="font-size: 0.78rem;">Playlist / Vibe Title *</label>
+                <input type="text" id="music-playlist-title" class="form-control" style="font-size: 0.82rem;" placeholder="e.g. Rainy Day Slow Burn" required>
+              </div>
+            </div>
+            <div class="form-group" style="margin-bottom: 0.6rem;">
+              <label class="form-label" style="font-size: 0.78rem;">Playlist / Album / Track Link *</label>
+              <input type="url" id="music-playlist-url" class="form-control" style="font-size: 0.82rem;" placeholder="https://open.spotify.com/playlist/... or music.apple.com/... or music.youtube.com/playlist?list=..." required>
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm" style="width: 100%;">Save &amp; Set as My Page Soundtrack ♫</button>
+          </form>
+
+          <h4 style="font-size: 0.95rem; font-weight: 800; color: var(--text-heading); margin-bottom: 0.45rem;">3. Your Saved Playlists (${playlists.length})</h4>
+          <div style="display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1rem;">${playlistsHtml}</div>
+
+          <div class="settings-toggle-row">
+            <div>
+              <div style="font-weight: 700; color: var(--text-heading);">♫ Auto-Load Soundtrack on My Page</div>
+              <div style="font-size: 0.76rem; color: var(--text-dim);">Automatically open the background player when members visit your profile page</div>
+            </div>
+            <button type="button" class="switch-pill ${autoplay ? 'on' : ''}" onclick="app.toggleMusicAutoplay(${!autoplay})"></button>
+          </div>
+        </div>
+      `;
+    } catch (err) {
+      body.innerHTML = `<p style="color: var(--text-danger);">${this.escapeHtml(err.message)}</p>`;
+    }
+  }
+
+  async linkMusicProvider(provider) {
+    const account_label = (document.getElementById(`music-link-label-${provider}`)?.value || '').trim();
+    const profile_url = (document.getElementById(`music-link-url-${provider}`)?.value || '').trim();
+    try {
+      await this.request('/music/links', { method: 'POST', body: { provider, account_label, profile_url } });
+      this.showToast('Music account linked! ♫♥︎');
+      this.renderMusicSettingsTab();
+      if (this.currentView === 'profile' && this.viewingUsername === this.currentUser?.username) {
+        this.viewProfile(this.currentUser.username);
+      }
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async unlinkMusicProvider(provider) {
+    try {
+      await this.request(`/music/links/${provider}`, { method: 'DELETE' });
+      this.showToast('Music account unlinked.');
+      this.renderMusicSettingsTab();
+      if (this.currentView === 'profile' && this.viewingUsername === this.currentUser?.username) {
+        this.viewProfile(this.currentUser.username);
+      }
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async saveMusicPlaylist(e) {
+    e.preventDefault();
+    const provider = document.getElementById('music-playlist-provider').value;
+    const title = document.getElementById('music-playlist-title').value.trim();
+    const playlist_url = document.getElementById('music-playlist-url').value.trim();
+    try {
+      const res = await this.request('/music/playlists', {
+        method: 'POST',
+        body: { provider, title, playlist_url, activate: true }
+      });
+      this.showToast(`"${res.playlist.title}" is now set as your page soundtrack! ♫`);
+      await this.renderMusicSettingsTab();
+      if (this.currentUser) {
+        this.showBackgroundMusicDock(this.currentUser.display_name || this.currentUser.username, this.currentUser.username, res.playlist, true);
+        if (this.currentView === 'profile' && this.viewingUsername === this.currentUser.username) {
+          this.viewProfile(this.currentUser.username);
+        }
+      }
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async activateMusicPlaylist(plId) {
+    try {
+      const res = await this.request(`/music/playlists/${plId}/activate`, { method: 'PUT' });
+      this.showToast(`Now playing "${res.playlist.title}" on your page! ♫`);
+      await this.renderMusicSettingsTab();
+      if (this.currentUser) {
+        this.showBackgroundMusicDock(this.currentUser.display_name || this.currentUser.username, this.currentUser.username, res.playlist, true);
+        if (this.currentView === 'profile' && this.viewingUsername === this.currentUser.username) {
+          this.viewProfile(this.currentUser.username);
+        }
+      }
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async stopOwnPageMusic() {
+    try {
+      await this.request('/music/stop', { method: 'POST' });
+      this.closeBackgroundMusicDock();
+      this.showToast('Cleared active page soundtrack.');
+      await this.renderMusicSettingsTab();
+      if (this.currentView === 'profile' && this.viewingUsername === this.currentUser?.username) {
+        this.viewProfile(this.currentUser.username);
+      }
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async deleteMusicPlaylist(plId) {
+    try {
+      await this.request(`/music/playlists/${plId}`, { method: 'DELETE' });
+      this.showToast('Playlist removed.');
+      await this.renderMusicSettingsTab();
+      if (this.currentView === 'profile' && this.viewingUsername === this.currentUser?.username) {
+        this.viewProfile(this.currentUser.username);
+      }
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async toggleMusicAutoplay(newVal) {
+    try {
+      await this.request('/music/preferences', { method: 'PUT', body: { music_autoplay: newVal } });
+      if (this.currentUser) this.currentUser.music_autoplay = newVal;
+      this.showToast(`Page music auto-load ${newVal ? 'enabled' : 'disabled'} ✓`);
+      this.renderMusicSettingsTab();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  playUserPageMusic(username) {
+    if (this._lastProfileMusicPayload && this._lastProfileMusicPayload.username === username) {
+      const p = this._lastProfileMusicPayload;
+      this.showBackgroundMusicDock(p.display_name, p.username, p.playlist, true);
+    }
+  }
+
+  showBackgroundMusicDock(displayName, username, playlist, tryAutoplay = false) {
+    const dock = document.getElementById('bg-music-dock');
+    if (!dock || !playlist || !playlist.embed_url) return;
+
+    let src = playlist.embed_url;
+    if (tryAutoplay && playlist.provider === 'youtube_music' && !src.includes('autoplay=')) {
+      src += (src.includes('?') ? '&' : '?') + 'autoplay=1';
+    } else if (tryAutoplay && playlist.provider === 'apple_music' && !src.includes('autoplay=')) {
+      src += (src.includes('?') ? '&' : '?') + 'autoplay=true';
+    }
+
+    const provNames = { spotify: 'Spotify', apple_music: 'Apple Music', youtube_music: 'YouTube Music' };
+    const height = playlist.provider === 'apple_music' ? 175 : 152;
+    this.currentPageMusic = { username, playlist };
+
+    dock.classList.remove('minimized');
+    dock.style.display = 'block';
+    dock.innerHTML = `
+      <div class="bg-music-dock-header">
+        <div style="min-width: 0; flex: 1;">
+          <div style="font-size: 0.72rem; font-weight: 800; color: var(--pink-soft);">♫ ${this.escapeHtml(provNames[playlist.provider] || playlist.provider)} • @${this.escapeHtml(username)}'s Page</div>
+          <div style="font-size: 0.84rem; font-weight: 700; color: var(--text-heading); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${this.escapeHtml(playlist.title)}</div>
+        </div>
+        <div style="display: flex; gap: 0.3rem; flex-shrink: 0;">
+          <a href="${this.escapeHtml(playlist.playlist_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" style="padding: 0.2rem 0.45rem;" title="Open in ${this.escapeHtml(provNames[playlist.provider] || 'Music App')}">↗</a>
+          <button type="button" class="btn btn-secondary btn-sm" style="padding: 0.2rem 0.45rem;" onclick="document.getElementById('bg-music-dock').classList.toggle('minimized')" title="Minimize / Expand">▾</button>
+          <button type="button" class="btn btn-secondary btn-sm" style="padding: 0.2rem 0.45rem;" onclick="app.closeBackgroundMusicDock()" title="Stop & Close">✕</button>
+        </div>
+      </div>
+      <div class="bg-music-dock-frame-wrap">
+        <iframe
+          src="${this.escapeHtml(src)}"
+          width="100%"
+          height="${height}"
+          frameborder="0"
+          allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+          loading="lazy"
+          style="border-radius: 10px; background: rgba(0,0,0,0.2);"></iframe>
+      </div>
+    `;
+  }
+
+  closeBackgroundMusicDock() {
+    const dock = document.getElementById('bg-music-dock');
+    if (dock) {
+      dock.style.display = 'none';
+      dock.innerHTML = '';
+    }
+    this.currentPageMusic = null;
   }
 }
 

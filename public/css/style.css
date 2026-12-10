@@ -2575,3 +2575,219 @@ textarea.form-control {
   border: 1px solid var(--border-subtle);
   letter-spacing: 0.02em;
 }
+
+/* ==========================================================================
+   Games Page & Interactive Quizzes
+   ========================================================================== */
+.quizzes-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 1.35rem;
+}
+
+.quiz-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--shadow-card);
+  transition: transform 0.2s ease, border-color 0.2s ease;
+}
+
+.quiz-card:hover {
+  transform: translateY(-3px);
+  border-color: var(--border-pink);
+}
+
+.quiz-cover-box {
+  position: relative;
+  height: 168px;
+  background: var(--grad-glow);
+  overflow: hidden;
+}
+
+.quiz-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.quiz-topic-badge {
+  position: absolute;
+  top: 0.65rem;
+  left: 0.65rem;
+  padding: 0.22rem 0.65rem;
+  border-radius: var(--radius-full);
+  background: rgba(15, 10, 32, 0.8);
+  color: #f9a8d4;
+  border: 1px solid rgba(244, 114, 182, 0.4);
+  font-size: 0.72rem;
+  font-weight: 800;
+  backdrop-filter: blur(8px);
+}
+
+.quiz-question-draft {
+  background: var(--bg-card-solid);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 1rem;
+}
+
+.quiz-draft-img-preview {
+  max-height: 140px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  object-fit: cover;
+  margin-top: 0.5rem;
+}
+
+.quiz-play-q-img {
+  width: 100%;
+  max-height: 280px;
+  object-fit: cover;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  margin: 0.75rem 0;
+}
+
+.quiz-option-btn {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  width: 100%;
+  text-align: left;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-subtle);
+  color: var(--text-main);
+  font-size: 0.92rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+.quiz-option-btn:hover {
+  border-color: var(--pink-primary);
+  background: var(--bg-surface-hover);
+}
+
+.quiz-option-btn.selected {
+  border-color: var(--pink-primary);
+  background: var(--nav-active-bg);
+  color: var(--text-heading);
+  box-shadow: 0 0 0 1px var(--pink-primary);
+}
+
+.quiz-option-btn.correct {
+  border-color: #22c55e;
+  background: rgba(34, 197, 94, 0.16);
+  color: var(--text-heading);
+}
+
+.quiz-option-btn.wrong {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.16);
+  color: var(--text-heading);
+}
+
+.quiz-score-banner {
+  background: var(--grad-glow);
+  border: 1px solid var(--border-pink);
+  border-radius: var(--radius-md);
+  padding: 1.5rem;
+  text-align: center;
+  margin-bottom: 1.25rem;
+}
+
+/* ==========================================================================
+   Linked Music Accounts & Page Background Music Dock
+   ========================================================================== */
+.music-provider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 1.15rem;
+}
+
+.music-provider-card {
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.music-provider-card.connected {
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.06);
+}
+
+.music-playlist-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-subtle);
+  flex-wrap: wrap;
+}
+
+.music-playlist-row.active-track {
+  border-color: var(--pink-primary);
+  background: var(--nav-active-bg);
+}
+
+.profile-music-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin-top: 0.6rem;
+  padding: 0.36rem 0.75rem;
+  border-radius: var(--radius-full);
+  background: rgba(15, 10, 32, 0.72);
+  border: 1px solid rgba(244, 114, 182, 0.45);
+  color: #fff;
+  font-size: 0.78rem;
+  backdrop-filter: blur(8px);
+  flex-wrap: wrap;
+}
+
+.bg-music-dock {
+  position: fixed;
+  bottom: 1rem;
+  left: 1rem;
+  width: min(355px, calc(100vw - 2rem));
+  background: var(--bg-modal);
+  border: 1px solid var(--border-pink);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  z-index: 420;
+  overflow: hidden;
+}
+
+.bg-music-dock-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 0.8rem;
+  background: var(--grad-glow);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.bg-music-dock-frame-wrap {
+  padding: 0.5rem;
+}
+
+.bg-music-dock.minimized .bg-music-dock-frame-wrap {
+  display: none;
+}
