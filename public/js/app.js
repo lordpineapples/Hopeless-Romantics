@@ -2626,6 +2626,12 @@ class HPLRApp {
     }
   }
 
+  async ensureActorsLoaded() {
+    if (!this.actors || this.actors.length === 0) {
+      await this.loadActors();
+    }
+  }
+
   async loadPitches(sort = 'newest') {
     this.pitchesSort = sort;
     document.getElementById('btn-pitches-newest').classList.toggle('active', sort === 'newest');
@@ -4314,7 +4320,12 @@ class HPLRApp {
     const btn = document.getElementById('tmdb-search-btn');
     const q = input ? input.value.trim() : '';
     const type = typeSel ? typeSel.value : 'all';
-    if (!q || !resultsBox) return;
+    if (!resultsBox) return;
+    if (!q) {
+      resultsBox.innerHTML = `<p style="color: var(--pink-soft); font-size: 0.86rem;">Please type a movie or TV show title before clicking Search TMDB.</p>`;
+      if (input) input.focus();
+      return;
+    }
 
     if (btn) btn.disabled = true;
     resultsBox.innerHTML = `<p style="color: var(--text-dim); font-size: 0.86rem;">Searching all TMDB movies &amp; TV shows...</p>`;
@@ -4400,7 +4411,12 @@ class HPLRApp {
     const resultsBox = document.getElementById('tmdb-actor-search-results');
     const btn = document.getElementById('tmdb-actor-search-btn');
     const q = input ? input.value.trim() : '';
-    if (!q || !resultsBox) return;
+    if (!resultsBox) return;
+    if (!q) {
+      resultsBox.innerHTML = `<p style="color: var(--pink-soft); font-size: 0.86rem;">Please type an actor or actress name before clicking Search TMDB.</p>`;
+      if (input) input.focus();
+      return;
+    }
 
     if (btn) btn.disabled = true;
     resultsBox.innerHTML = `<p style="color: var(--text-dim); font-size: 0.86rem;">Searching all TMDB actors &amp; actresses...</p>`;
@@ -4417,7 +4433,8 @@ class HPLRApp {
         <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0.85rem;">
           ${people.map(p => {
             const photo = p.photo_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80';
-            const known = (p.known_for_titles || []).join(', ') || 'Notable works fetched on import';
+            const knownRaw = Array.isArray(p.known_for_titles) ? p.known_for_titles.join(', ') : (p.known_for_titles || '');
+            const known = knownRaw || 'Notable works fetched on import';
             return `
               <div style="display: flex; gap: 0.75rem; background: var(--bg-surface-subtle); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 0.75rem;">
                 <img src="${this.escapeHtml(photo)}" style="width: 56px; height: 76px; object-fit: cover; border-radius: 6px; flex-shrink: 0;">
@@ -5173,10 +5190,10 @@ class HPLRApp {
                 <span style="font-size: 0.74rem; color: var(--text-dim);">${qz.question_count || 0} Qs • ${qz.plays_count || 0} plays</span>
               </div>
               <h3 style="font-size: 1.05rem; font-weight: 800; color: var(--text-heading); cursor: pointer;" onclick="app.openPlayQuizModal(${qz.id})">
-                ${this.escapeHtml(qz.title)} ${this.renderEditedBadge(qz)}
+                ${this.escapeHtml(qz.title)} ${this.renderEditedTagHtml(qz)}
               </h3>
               <p style="font-size: 0.82rem; color: var(--text-muted); line-height: 1.45; flex: 1;">
-                ${this.formatMentionsHtml((qz.description || 'Test your knowledge!').slice(0, 140))}
+                ${this.formatRichText((qz.description || 'Test your knowledge!').slice(0, 140))}
               </p>
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding-top: 0.55rem; border-top: 1px solid var(--border-subtle); flex-wrap: wrap;">
                 <div style="display: flex; align-items: center; gap: 0.4rem;">
@@ -5205,8 +5222,8 @@ class HPLRApp {
       this.openAuthModal('login');
       return;
     }
-    await this.ensureCatalogLoaded();
-    await this.ensureActorsLoaded();
+    try { await this.ensureCatalogLoaded(); } catch (e) {}
+    try { await this.ensureActorsLoaded(); } catch (e) {}
     try {
       const tagsRes = await this.request('/tags');
       this._cachedQuizTags = tagsRes.tags || [];
@@ -5609,13 +5626,13 @@ class HPLRApp {
       return `
         <div class="comment-row" style="padding: 0.65rem 0; border-bottom: 1px solid var(--border-subtle);">
           <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;">
-            <strong style="font-size: 0.84rem; color: var(--text-heading);">@${this.escapeHtml(c.author_username)} ${this.renderEditedBadge(c)}</strong>
+            <strong style="font-size: 0.84rem; color: var(--text-heading);">@${this.escapeHtml(c.author_username)} ${this.renderEditedTagHtml(c)}</strong>
             <div style="display: flex; gap: 0.35rem;">
               ${isAuthor ? `<button type="button" class="btn btn-secondary btn-sm" onclick="app.openEditContentModal('quiz_comment', ${c.id})">✎</button>` : ''}
               ${canDel ? `<button type="button" class="btn btn-danger btn-sm" onclick="app.deleteQuizComment(${c.id}, ${quiz.id})">✕</button>` : ''}
             </div>
           </div>
-          <div style="font-size: 0.86rem; color: var(--text-main); margin-top: 0.25rem;">${this.formatMentionsHtml(c.content)}</div>
+          <div style="font-size: 0.86rem; color: var(--text-main); margin-top: 0.25rem;">${this.formatRichText(c.content)}</div>
         </div>
       `;
     }).join('');
@@ -5628,7 +5645,7 @@ class HPLRApp {
             <span>${quiz.user_liked ? '♥︎' : '♡'}</span> <span>${quiz.likes_count || 0}</span>
           </button>
         </div>
-        ${quiz.description ? `<p style="font-size: 0.9rem; color: var(--text-muted);">${this.formatMentionsHtml(quiz.description)}</p>` : ''}
+        ${quiz.description ? `<p style="font-size: 0.9rem; color: var(--text-muted);">${this.formatRichText(quiz.description)}</p>` : ''}
       </div>
       ${resultBanner}
       ${qHtml}

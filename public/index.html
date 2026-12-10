@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Alex+Brush&family=Great+Vibes&display=swap" rel="stylesheet">
   <link href="https://db.onlinewebfonts.com/c/c78e9282ee72ca5eee50a9c7dfec2895?family=Carolyna+W00+Black" rel="stylesheet">
-  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/style.css?v=20261210">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.88em' font-size='88' fill='%23f216f6'>♥</text></svg>">
 </head>
 <body>
@@ -400,7 +400,7 @@
             </div>
           </div>
           <form onsubmit="app.searchTmdbCatalog(event)" style="display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center;">
-            <input type="text" id="tmdb-search-input" class="form-control" style="flex: 2; min-width: 220px;" placeholder="Search all TMDB movies &amp; TV shows (e.g. Pride &amp; Prejudice, Inception, Hidden Love, Squid Game)..." required>
+            <input type="text" id="tmdb-search-input" class="form-control" style="flex: 2; min-width: 220px;" placeholder="Search all TMDB movies &amp; TV shows (e.g. Pride &amp; Prejudice, Inception, Hidden Love, Squid Game)...">
             <select id="tmdb-search-type" class="form-control" style="width: auto;">
               <option value="all">Movies &amp; TV Dramas</option>
               <option value="movie">Movies Only</option>
@@ -505,7 +505,7 @@
             </div>
           </div>
           <form onsubmit="app.searchTmdbActors(event)" style="display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center;">
-            <input type="text" id="tmdb-actor-search-input" class="form-control" style="flex: 2; min-width: 220px;" placeholder="Search all TMDB actors &amp; actresses (e.g. Meg Ryan, Zhao Lusi, Pedro Pascal, Gong Yoo)..." required>
+            <input type="text" id="tmdb-actor-search-input" class="form-control" style="flex: 2; min-width: 220px;" placeholder="Search all TMDB actors &amp; actresses (e.g. Meg Ryan, Zhao Lusi, Pedro Pascal, Gong Yoo)...">
             <button type="submit" class="btn btn-primary" id="tmdb-actor-search-btn">Search TMDB ⌕</button>
           </form>
           <div id="tmdb-actor-search-results" style="margin-top: 1rem;"></div>
@@ -1466,6 +1466,6 @@
   <!-- Global @Mention Autocomplete Popup -->
   <div id="mention-popup" class="mention-popup"></div>
 
-  <script src="/js/app.js"></script>
+  <script src="/js/app.js?v=20261210"></script>
 </body>
 </html>

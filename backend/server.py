@@ -410,6 +410,7 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                 if os.path.exists(index_path):
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache")
                     with open(index_path, "rb") as f:
                         data = f.read()
                     self.send_header("Content-Length", str(len(data)))
