@@ -4260,6 +4260,87 @@ class HPLRApp {
     }
   }
 
+  async searchTmdbCatalog(e) {
+    e.preventDefault();
+    const input = document.getElementById('tmdb-search-input');
+    const typeSel = document.getElementById('tmdb-search-type');
+    const resultsBox = document.getElementById('tmdb-search-results');
+    const btn = document.getElementById('tmdb-search-btn');
+    const q = input ? input.value.trim() : '';
+    const type = typeSel ? typeSel.value : 'all';
+    if (!q || !resultsBox) return;
+
+    if (btn) btn.disabled = true;
+    resultsBox.innerHTML = `<p style="color: var(--text-dim); font-size: 0.86rem;">Searching TMDB...</p>`;
+
+    try {
+      const res = await this.request(`/admin/tmdb/search?q=${encodeURIComponent(q)}&type=${encodeURIComponent(type)}`);
+      const items = res.results || [];
+      if (items.length === 0) {
+        resultsBox.innerHTML = `<p style="color: var(--text-dim); font-size: 0.86rem;">No matching movies or dramas found on TMDB for "${this.escapeHtml(q)}".</p>`;
+        return;
+      }
+
+      resultsBox.innerHTML = `
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 0.85rem;">
+          ${items.slice(0, 12).map(it => {
+            const poster = it.poster_url || 'https://images.unsplash.com/photo-1518199266791-5375a83190b7?auto=format&fit=crop&w=300&q=80';
+            const label = it.tmdb_type === 'tv' ? 'TV Drama' : 'Movie';
+            return `
+              <div style="display: flex; gap: 0.75rem; background: var(--bg-surface-subtle); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 0.75rem;">
+                <img src="${this.escapeHtml(poster)}" style="width: 56px; height: 82px; object-fit: cover; border-radius: 6px; flex-shrink: 0;">
+                <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: space-between;">
+                  <div>
+                    <div style="font-weight: 800; color: var(--text-heading); font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${this.escapeHtml(it.title)}</div>
+                    <div style="font-size: 0.74rem; color: var(--pink-soft); margin-bottom: 0.3rem;">${label} • ${it.release_year || 'TBA'}${it.original_language ? ` • ${it.original_language.toUpperCase()}` : ''}</div>
+                    <p style="font-size: 0.76rem; color: var(--text-dim); line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;">${this.escapeHtml(it.overview || 'No overview available.')}</p>
+                  </div>
+                  <div style="margin-top: 0.5rem;">
+                    <button type="button" class="btn ${it.already_in_catalog ? 'btn-secondary' : 'btn-primary'} btn-sm" style="width: 100%;" onclick="app.importTmdbItem('${it.tmdb_type}', ${it.tmdb_id}, this)">
+                      ${it.already_in_catalog ? '↻ Sync / Update Cast' : '+ Import Title & Cast'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    } catch (err) {
+      resultsBox.innerHTML = `<p style="color: var(--text-danger); font-size: 0.86rem;">${this.escapeHtml(err.message)}</p>`;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async importTmdbItem(tmdbType, tmdbId, btnEl) {
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.innerText = 'Importing...';
+    }
+    try {
+      const res = await this.request('/admin/tmdb/import', {
+        method: 'POST',
+        body: { tmdb_type: tmdbType, tmdb_id: tmdbId }
+      });
+      this.catalogItems = [];
+      this.actors = [];
+      this.loadCatalogTags();
+      this.loadAdminMedia();
+      this.showToast(`Imported "${res.title}" (+${res.actors_added} new actors, ${res.cast_linked} cast)!`);
+      if (btnEl) {
+        btnEl.className = 'btn btn-secondary btn-sm';
+        btnEl.innerText = '✓ Imported';
+      }
+    } catch (err) {
+      alert(err.message);
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.innerText = '+ Import Title & Cast';
+      }
+    }
+  }
+
   async openEditMediaModal(mediaId) {
     if (!this.currentUser || this.currentUser.role !== 'admin') return;
     try {

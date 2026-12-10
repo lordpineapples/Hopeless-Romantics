@@ -351,6 +351,26 @@
 
       <!-- Admin Tab: Media Management (Admin: Add/Edit/Delete | Mod: Add Only) -->
       <div id="admin-subtab-media" style="display: none;">
+        <!-- Import from TMDB Tool -->
+        <div class="surface-card" id="admin-tmdb-import-box" style="margin-bottom: 1.5rem;">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 0.75rem;">
+            <div>
+              <h3 style="font-size: 1.15rem; color: var(--text-heading); margin-bottom: 0.2rem;">✦ Import Movies, TV Dramas &amp; Cast from TMDB</h3>
+              <p style="font-size: 0.82rem; color: var(--text-dim);">Search English, Korean, or Chinese movies &amp; dramas and automatically import synopsis, posters, tags, and up to 10 cast actors with birthdays &amp; star signs.</p>
+            </div>
+          </div>
+          <form onsubmit="app.searchTmdbCatalog(event)" style="display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center;">
+            <input type="text" id="tmdb-search-input" class="form-control" style="flex: 2; min-width: 220px;" placeholder="Search TMDB (e.g. Hidden Love, When Harry Met Sally, Business Proposal)..." required>
+            <select id="tmdb-search-type" class="form-control" style="width: auto;">
+              <option value="all">Movies &amp; TV Dramas</option>
+              <option value="movie">Movies Only</option>
+              <option value="tv">TV Shows / Dramas Only</option>
+            </select>
+            <button type="submit" class="btn btn-primary" id="tmdb-search-btn">Search TMDB ⌕</button>
+          </form>
+          <div id="tmdb-search-results" style="margin-top: 1rem;"></div>
+        </div>
+
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 1.5rem; align-items: start;">
           <div class="surface-card">
             <h3 style="font-size: 1.2rem; margin-bottom: 1rem; color: var(--text-heading);">Add New Movie or TV Show</h3>
@@ -516,6 +536,11 @@
       </div>
     </section>
 
+    <footer style="margin-top: 3rem; padding: 1.25rem 0.5rem; border-top: 1px solid var(--border-subtle); text-align: center; font-size: 0.78rem; color: var(--text-dim); display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 0.6rem;">
+      <span>♥︎ Hopeless Romantics Club</span>
+      <span>•</span>
+      <span>Movie, drama &amp; cast metadata powered by <a href="https://www.themoviedb.org/" target="_blank" rel="noopener noreferrer" style="color: var(--pink-soft); font-weight: 700;">TMDB</a>. This product uses the TMDB API but is not endorsed or certified by TMDB.</span>
+    </footer>
   </main>
 
   <!-- ========================================================================

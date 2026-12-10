@@ -592,12 +592,21 @@ def init_db():
         if "edited_at" not in cols:
             cur.execute(f"ALTER TABLE {tbl} ADD COLUMN edited_at TIMESTAMP DEFAULT NULL")
 
-    # Safe column migrations for actors full birthday + star sign
+    # Safe column migrations for actors full birthday + star sign + TMDB ID
     cur.execute("PRAGMA table_info(actors)")
     existing_actor_cols = {row[1] for row in cur.fetchall()}
-    for col_name, col_def in [("birth_date", "TEXT DEFAULT ''"), ("zodiac_sign", "TEXT DEFAULT ''")]:
+    for col_name, col_def in [("birth_date", "TEXT DEFAULT ''"), ("zodiac_sign", "TEXT DEFAULT ''"), ("tmdb_id", "INTEGER DEFAULT NULL")]:
         if col_name not in existing_actor_cols:
             cur.execute(f"ALTER TABLE actors ADD COLUMN {col_name} {col_def}")
+    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_actors_tmdb ON actors(tmdb_id) WHERE tmdb_id IS NOT NULL")
+
+    # Safe column migrations for media_items TMDB ID + type
+    cur.execute("PRAGMA table_info(media_items)")
+    existing_media_cols = {row[1] for row in cur.fetchall()}
+    for col_name, col_def in [("tmdb_id", "INTEGER DEFAULT NULL"), ("tmdb_type", "TEXT DEFAULT ''")]:
+        if col_name not in existing_media_cols:
+            cur.execute(f"ALTER TABLE media_items ADD COLUMN {col_name} {col_def}")
+    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_media_tmdb ON media_items(tmdb_type, tmdb_id) WHERE tmdb_id IS NOT NULL")
 
     # Backfill full birthdays & star signs for existing seeded actors
     for a_name, b_date in ACTOR_SEED_BIRTHDAYS.items():

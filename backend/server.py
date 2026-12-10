@@ -17,6 +17,7 @@ from db import (
     init_db, seed_db, compute_zodiac_sign,
     hash_email_lookup, encrypt_pii, decrypt_pii, hash_session_token
 )
+from tmdb_sync import search_tmdb, import_tmdb_title, is_tmdb_configured
 
 PORT = 8080
 PUBLIC_DIR = os.path.join(os.path.dirname(__file__), "..", "public")
@@ -1206,6 +1207,27 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_json({"spotlights": spotlights})
                 return
 
+            # 25. /api/admin/tmdb/search (Admin & Moderator search TMDB catalog)
+            if path == "/api/admin/tmdb/search":
+                if not user or user["role"] not in ("admin", "moderator"):
+                    self.send_error_json("Moderator or Admin privileges required", 403)
+                    return
+                if not is_tmdb_configured():
+                    self.send_error_json("TMDB API credentials are not configured on the server", 503)
+                    return
+                q = query.get("q", [""])[0].strip()
+                m_type = query.get("type", ["all"])[0].strip()
+                page = int(query.get("page", ["1"])[0] or 1)
+                if not q:
+                    self.send_json({"results": [], "configured": True})
+                    return
+                try:
+                    results = search_tmdb(q, media_type=m_type, page=page)
+                    self.send_json({"results": results, "configured": True})
+                except Exception as e:
+                    self.send_error_json(str(e), 502)
+                return
+
             self.send_error_json("Not found", 404)
         finally:
             conn.close()
@@ -2240,6 +2262,40 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                 cur.execute("UPDATE user_lists SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (list_id,))
                 conn.commit()
                 self.send_json({"success": True})
+                return
+
+            # 26. /api/admin/tmdb/import (Admin & Moderator import movie/drama + full cast from TMDB)
+            if path == "/api/admin/tmdb/import":
+                if not user or user["role"] not in ("admin", "moderator"):
+                    self.send_error_json("Moderator or Admin privileges required", 403)
+                    return
+                if not is_tmdb_configured():
+                    self.send_error_json("TMDB API credentials are not configured on the server", 503)
+                    return
+                tmdb_id = body.get("tmdb_id")
+                tmdb_type = (body.get("tmdb_type") or "").strip().lower()
+                if not tmdb_id or tmdb_type not in ("movie", "tv"):
+                    self.send_error_json("Valid tmdb_id and tmdb_type ('movie' or 'tv') are required")
+                    return
+                try:
+                    result = import_tmdb_title(
+                        tmdb_type,
+                        int(tmdb_id),
+                        max_cast=10,
+                        fetch_actor_details=True,
+                        conn=conn,
+                        added_by=user["id"],
+                    )
+                    self.log_moderation(
+                        user["id"],
+                        "import_tmdb",
+                        f"Imported {tmdb_type}/{tmdb_id}: {result['title']} (+{result['actors_added']} actors)",
+                        conn=conn,
+                    )
+                    conn.commit()
+                    self.send_json({"success": True, **result})
+                except Exception as e:
+                    self.send_error_json(str(e), 502)
                 return
 
             self.send_error_json("Not found", 404)

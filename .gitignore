@@ -2,6 +2,8 @@ __pycache__/
 *.py[cod]
 .DS_Store
 *.zip
+.env
+.env.*
 .venv/
 data/*.db
 data/*.db-*
