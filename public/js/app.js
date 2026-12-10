@@ -4260,8 +4260,8 @@ class HPLRApp {
     }
   }
 
-  async searchTmdbCatalog(e) {
-    e.preventDefault();
+  async searchTmdbCatalog(e, page = 1) {
+    if (e) e.preventDefault();
     const input = document.getElementById('tmdb-search-input');
     const typeSel = document.getElementById('tmdb-search-type');
     const resultsBox = document.getElementById('tmdb-search-results');
@@ -4271,21 +4271,21 @@ class HPLRApp {
     if (!q || !resultsBox) return;
 
     if (btn) btn.disabled = true;
-    resultsBox.innerHTML = `<p style="color: var(--text-dim); font-size: 0.86rem;">Searching TMDB...</p>`;
+    resultsBox.innerHTML = `<p style="color: var(--text-dim); font-size: 0.86rem;">Searching all TMDB movies &amp; TV shows...</p>`;
 
     try {
-      const res = await this.request(`/admin/tmdb/search?q=${encodeURIComponent(q)}&type=${encodeURIComponent(type)}`);
+      const res = await this.request(`/admin/tmdb/search?q=${encodeURIComponent(q)}&type=${encodeURIComponent(type)}&page=${page}`);
       const items = res.results || [];
       if (items.length === 0) {
-        resultsBox.innerHTML = `<p style="color: var(--text-dim); font-size: 0.86rem;">No matching movies or dramas found on TMDB for "${this.escapeHtml(q)}".</p>`;
+        resultsBox.innerHTML = `<p style="color: var(--text-dim); font-size: 0.86rem;">No matching movies or TV shows found on TMDB for "${this.escapeHtml(q)}"${page > 1 ? ` on page ${page}` : ''}.</p>`;
         return;
       }
 
       resultsBox.innerHTML = `
         <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 0.85rem;">
-          ${items.slice(0, 12).map(it => {
+          ${items.map(it => {
             const poster = it.poster_url || 'https://images.unsplash.com/photo-1518199266791-5375a83190b7?auto=format&fit=crop&w=300&q=80';
-            const label = it.tmdb_type === 'tv' ? 'TV Drama' : 'Movie';
+            const label = it.tmdb_type === 'tv' ? 'TV Show / Drama' : 'Movie';
             return `
               <div style="display: flex; gap: 0.75rem; background: var(--bg-surface-subtle); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 0.75rem;">
                 <img src="${this.escapeHtml(poster)}" style="width: 56px; height: 82px; object-fit: cover; border-radius: 6px; flex-shrink: 0;">
@@ -4304,6 +4304,13 @@ class HPLRApp {
               </div>
             `;
           }).join('')}
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 0.85rem; gap: 0.5rem;">
+          <span style="font-size: 0.8rem; color: var(--text-dim);">Showing ${items.length} results • Page ${page}</span>
+          <div style="display: flex; gap: 0.5rem;">
+            ${page > 1 ? `<button type="button" class="btn btn-secondary btn-sm" onclick="app.searchTmdbCatalog(null, ${page - 1})">← Prev Page</button>` : ''}
+            ${items.length >= 20 ? `<button type="button" class="btn btn-secondary btn-sm" onclick="app.searchTmdbCatalog(null, ${page + 1})">Next Page →</button>` : ''}
+          </div>
         </div>
       `;
     } catch (err) {
@@ -4337,6 +4344,93 @@ class HPLRApp {
       if (btnEl) {
         btnEl.disabled = false;
         btnEl.innerText = '+ Import Title & Cast';
+      }
+    }
+  }
+
+  async searchTmdbActors(e, page = 1) {
+    if (e) e.preventDefault();
+    const input = document.getElementById('tmdb-actor-search-input');
+    const resultsBox = document.getElementById('tmdb-actor-search-results');
+    const btn = document.getElementById('tmdb-actor-search-btn');
+    const q = input ? input.value.trim() : '';
+    if (!q || !resultsBox) return;
+
+    if (btn) btn.disabled = true;
+    resultsBox.innerHTML = `<p style="color: var(--text-dim); font-size: 0.86rem;">Searching all TMDB actors &amp; actresses...</p>`;
+
+    try {
+      const res = await this.request(`/admin/tmdb/actors/search?q=${encodeURIComponent(q)}&page=${page}`);
+      const people = res.results || [];
+      if (people.length === 0) {
+        resultsBox.innerHTML = `<p style="color: var(--text-dim); font-size: 0.86rem;">No matching actors found on TMDB for "${this.escapeHtml(q)}"${page > 1 ? ` on page ${page}` : ''}.</p>`;
+        return;
+      }
+
+      resultsBox.innerHTML = `
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0.85rem;">
+          ${people.map(p => {
+            const photo = p.photo_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80';
+            const known = (p.known_for_titles || []).join(', ') || 'Notable works fetched on import';
+            return `
+              <div style="display: flex; gap: 0.75rem; background: var(--bg-surface-subtle); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 0.75rem;">
+                <img src="${this.escapeHtml(photo)}" style="width: 56px; height: 76px; object-fit: cover; border-radius: 6px; flex-shrink: 0;">
+                <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: space-between;">
+                  <div>
+                    <div style="font-weight: 800; color: var(--text-heading); font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${this.escapeHtml(p.name)}</div>
+                    <div style="font-size: 0.74rem; color: var(--pink-soft); margin-bottom: 0.25rem;">${this.escapeHtml(p.known_for_department || 'Acting')}</div>
+                    <p style="font-size: 0.76rem; color: var(--text-dim); line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;">Known for: ${this.escapeHtml(known)}</p>
+                  </div>
+                  <div style="margin-top: 0.5rem;">
+                    <button type="button" class="btn ${p.already_in_catalog ? 'btn-secondary' : 'btn-primary'} btn-sm" style="width: 100%;" onclick="app.importTmdbActor(${p.tmdb_id}, this)">
+                      ${p.already_in_catalog ? '↻ Update Actor' : '+ Import Actor'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 0.85rem; gap: 0.5rem;">
+          <span style="font-size: 0.8rem; color: var(--text-dim);">Showing ${people.length} actors • Page ${page}</span>
+          <div style="display: flex; gap: 0.5rem;">
+            ${page > 1 ? `<button type="button" class="btn btn-secondary btn-sm" onclick="app.searchTmdbActors(null, ${page - 1})">← Prev Page</button>` : ''}
+            ${people.length >= 20 ? `<button type="button" class="btn btn-secondary btn-sm" onclick="app.searchTmdbActors(null, ${page + 1})">Next Page →</button>` : ''}
+          </div>
+        </div>
+      `;
+    } catch (err) {
+      resultsBox.innerHTML = `<p style="color: var(--text-danger); font-size: 0.86rem;">${this.escapeHtml(err.message)}</p>`;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async importTmdbActor(tmdbId, btnEl) {
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.innerText = 'Importing...';
+    }
+    try {
+      const res = await this.request('/admin/tmdb/actors/import', {
+        method: 'POST',
+        body: { tmdb_id: tmdbId }
+      });
+      this.actors = [];
+      this.loadActors();
+      this.loadAdminActors();
+      const signNote = res.zodiac_sign ? ` (${res.zodiac_sign})` : '';
+      const linkNote = res.cast_links_added ? `, linked ${res.cast_links_added} catalog credit(s)` : '';
+      this.showToast(`Imported "${res.name}"${signNote}${linkNote}!`);
+      if (btnEl) {
+        btnEl.className = 'btn btn-secondary btn-sm';
+        btnEl.innerText = '✓ Imported';
+      }
+    } catch (err) {
+      alert(err.message);
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.innerText = '+ Import Actor';
       }
     }
   }

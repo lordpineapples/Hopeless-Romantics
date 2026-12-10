@@ -355,12 +355,12 @@
         <div class="surface-card" id="admin-tmdb-import-box" style="margin-bottom: 1.5rem;">
           <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 0.75rem;">
             <div>
-              <h3 style="font-size: 1.15rem; color: var(--text-heading); margin-bottom: 0.2rem;">✦ Import Movies, TV Dramas &amp; Cast from TMDB</h3>
-              <p style="font-size: 0.82rem; color: var(--text-dim);">Search English, Korean, or Chinese movies &amp; dramas and automatically import synopsis, posters, tags, and up to 10 cast actors with birthdays &amp; star signs.</p>
+              <h3 style="font-size: 1.15rem; color: var(--text-heading); margin-bottom: 0.2rem;">✦ Search &amp; Import Any Movie or TV Show from TMDB</h3>
+              <p style="font-size: 0.82rem; color: var(--text-dim);">Search the entire TMDB database (any genre, language, or release year) and automatically import synopsis, posters, tags, and up to 10 cast actors with birthdays &amp; star signs.</p>
             </div>
           </div>
           <form onsubmit="app.searchTmdbCatalog(event)" style="display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center;">
-            <input type="text" id="tmdb-search-input" class="form-control" style="flex: 2; min-width: 220px;" placeholder="Search TMDB (e.g. Hidden Love, When Harry Met Sally, Business Proposal)..." required>
+            <input type="text" id="tmdb-search-input" class="form-control" style="flex: 2; min-width: 220px;" placeholder="Search all TMDB movies &amp; TV shows (e.g. Pride &amp; Prejudice, Inception, Hidden Love, Squid Game)..." required>
             <select id="tmdb-search-type" class="form-control" style="width: auto;">
               <option value="all">Movies &amp; TV Dramas</option>
               <option value="movie">Movies Only</option>
@@ -456,6 +456,21 @@
 
       <!-- Admin Tab: Actors Management (Admin: Add/Edit/Delete | Mod: Add & Edit) -->
       <div id="admin-subtab-actors" style="display: none;">
+        <!-- Import Actors from TMDB Tool -->
+        <div class="surface-card" id="admin-tmdb-actor-import-box" style="margin-bottom: 1.5rem;">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 0.75rem;">
+            <div>
+              <h3 style="font-size: 1.15rem; color: var(--text-heading); margin-bottom: 0.2rem;">✦ Search &amp; Import Any Actor from TMDB</h3>
+              <p style="font-size: 0.82rem; color: var(--text-dim);">Search the entire TMDB database for any actor or actress (no genre or language limits) and import their headshot, birthday, auto-computed Star Sign, biography, notable works, and matching catalog credits.</p>
+            </div>
+          </div>
+          <form onsubmit="app.searchTmdbActors(event)" style="display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center;">
+            <input type="text" id="tmdb-actor-search-input" class="form-control" style="flex: 2; min-width: 220px;" placeholder="Search all TMDB actors &amp; actresses (e.g. Meg Ryan, Zhao Lusi, Pedro Pascal, Gong Yoo)..." required>
+            <button type="submit" class="btn btn-primary" id="tmdb-actor-search-btn">Search TMDB ⌕</button>
+          </form>
+          <div id="tmdb-actor-search-results" style="margin-top: 1rem;"></div>
+        </div>
+
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 1.5rem; align-items: start;">
           <div class="surface-card">
             <h3 style="font-size: 1.2rem; margin-bottom: 1rem; color: var(--text-heading);">Add New Actor to Star Library</h3>

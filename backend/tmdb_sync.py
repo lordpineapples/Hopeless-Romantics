@@ -125,7 +125,7 @@ def tmdb_get(path: str, params: dict | None = None, delay: float = 0.035) -> dic
 
 
 def search_tmdb(query: str, media_type: str = "all", page: int = 1) -> list[dict]:
-    """Search TMDB for movies and/or TV dramas and annotate items already in HPLR catalog."""
+    """Search the entire TMDB database for any movie and/or TV show (no genre/language restrictions)."""
     q = (query or "").strip()
     if not q:
         return []
@@ -172,6 +172,153 @@ def search_tmdb(query: str, media_type: str = "all", page: int = 1) -> list[dict
             "already_in_catalog": ((item_type, tid) in existing_tmdb) or (title.lower() in existing_titles),
         })
     return items
+
+
+def search_tmdb_actors(query: str, page: int = 1) -> list[dict]:
+    """Search the entire TMDB database for any actor/person without genre or catalog limitations."""
+    q = (query or "").strip()
+    if not q:
+        return []
+
+    data = tmdb_get("/search/person", {"query": q, "page": page, "include_adult": "false", "language": "en-US"}, delay=0.0)
+    raw_results = data.get("results", [])
+
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("SELECT tmdb_id, LOWER(name) as lname FROM actors")
+    existing_tmdb_ids = set()
+    existing_names = set()
+    for r in cur.fetchall():
+        if r["tmdb_id"]:
+            existing_tmdb_ids.add(int(r["tmdb_id"]))
+        if r["lname"]:
+            existing_names.add(r["lname"])
+    conn.close()
+
+    items = []
+    for r in raw_results:
+        pid = int(r["id"])
+        name = (r.get("name") or "").strip()
+        if not name:
+            continue
+        known_titles = []
+        for kf in (r.get("known_for") or []):
+            kt = (kf.get("title") or kf.get("name") or "").strip()
+            if kt and kt not in known_titles:
+                known_titles.append(kt)
+        photo = f"{TMDB_IMG_POSTER}{r['profile_path']}" if r.get("profile_path") else ""
+        items.append({
+            "tmdb_id": pid,
+            "name": name,
+            "photo_url": photo,
+            "known_for_department": r.get("known_for_department") or "Acting",
+            "known_for_titles": ", ".join(known_titles[:4]),
+            "popularity": round(float(r.get("popularity") or 0), 1),
+            "already_in_catalog": (pid in existing_tmdb_ids) or (name.lower() in existing_names),
+        })
+    return items
+
+
+def import_tmdb_actor(tmdb_person_id: int, conn=None, added_by: int | None = None) -> dict:
+    """Import or update any actor from TMDB by person ID, linking matching catalog credits."""
+    pid = int(tmdb_person_id)
+    det = tmdb_get(f"/person/{pid}", {"append_to_response": "combined_credits", "language": "en-US"}, delay=0.0)
+    name = (det.get("name") or "").strip()
+    if not name:
+        raise ValueError(f"TMDB person/{pid} has no name")
+
+    profile_path = det.get("profile_path") or ""
+    photo_url = f"{TMDB_IMG_POSTER}{profile_path}" if profile_path else ""
+    birth_date = (det.get("birthday") or "").strip()
+    birth_year = int(birth_date[:4]) if len(birth_date) >= 4 and birth_date[:4].isdigit() else None
+    zodiac = compute_zodiac_sign(birth_date) if birth_date else ""
+    bio = (det.get("biography") or "").strip()
+
+    raw_credits = det.get("combined_credits", {}).get("cast", []) or []
+    sorted_credits = sorted(raw_credits, key=lambda c: float(c.get("popularity") or 0), reverse=True)
+    notable_titles = []
+    seen_titles = set()
+    for c in sorted_credits:
+        t = (c.get("title") or c.get("name") or "").strip()
+        if t and t.lower() not in seen_titles:
+            seen_titles.add(t.lower())
+            notable_titles.append(t)
+        if len(notable_titles) >= 6:
+            break
+
+    owns_conn = conn is None
+    if owns_conn:
+        conn = get_db()
+    cur = conn.cursor()
+
+    try:
+        cur.execute("SELECT * FROM actors WHERE tmdb_id = ? OR LOWER(name) = LOWER(?)", (pid, name))
+        existing = cur.fetchone()
+        created = False
+
+        if existing:
+            actor_id = existing["id"]
+            existing_works = [w.strip() for w in (existing["notable_works"] or "").split(",") if w.strip()]
+            for t in notable_titles:
+                if t not in existing_works:
+                    existing_works.append(t)
+            merged_works = ", ".join(existing_works[:6])
+            cur.execute("""
+                UPDATE actors
+                SET tmdb_id = COALESCE(tmdb_id, ?),
+                    photo_url = CASE WHEN (photo_url IS NULL OR photo_url = '') THEN ? ELSE photo_url END,
+                    birth_date = CASE WHEN (birth_date IS NULL OR birth_date = '') THEN ? ELSE birth_date END,
+                    birth_year = COALESCE(birth_year, ?),
+                    zodiac_sign = CASE WHEN (zodiac_sign IS NULL OR zodiac_sign = '') THEN ? ELSE zodiac_sign END,
+                    bio = CASE WHEN (bio IS NULL OR bio = '') THEN ? ELSE bio END,
+                    notable_works = ?
+                WHERE id = ?
+            """, (pid, photo_url, birth_date, birth_year, zodiac, bio, merged_works, actor_id))
+        else:
+            created = True
+            cur.execute("""
+                INSERT INTO actors (name, photo_url, birth_year, birth_date, zodiac_sign, bio, notable_works, tmdb_id, added_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (name, photo_url, birth_year, birth_date, zodiac, bio, ", ".join(notable_titles), pid, added_by))
+            actor_id = cur.lastrowid
+
+        # Automatically link any existing catalog movies/dramas matching this actor's TMDB credits
+        cast_links_added = 0
+        for c in sorted_credits:
+            c_tid = c.get("id")
+            c_type = (c.get("media_type") or "").lower()
+            c_title = (c.get("title") or c.get("name") or "").strip()
+            if not c_tid or c_type not in ("movie", "tv"):
+                continue
+            cur.execute(
+                "SELECT id FROM media_items WHERE (tmdb_type = ? AND tmdb_id = ?) OR (LOWER(title) = LOWER(?) AND type = ?)",
+                (c_type, int(c_tid), c_title, c_type),
+            )
+            m_row = cur.fetchone()
+            if m_row:
+                char_name = (c.get("character") or "").strip()
+                cur.execute("""
+                    INSERT INTO media_cast (media_id, actor_id, character_name, is_lead)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(media_id, actor_id) DO UPDATE SET
+                        character_name = CASE WHEN excluded.character_name != '' THEN excluded.character_name ELSE media_cast.character_name END
+                """, (m_row["id"], actor_id, char_name, 0))
+                cast_links_added += 1
+
+        if owns_conn:
+            conn.commit()
+
+        return {
+            "actor_id": actor_id,
+            "name": name,
+            "created": created,
+            "birth_date": birth_date,
+            "zodiac_sign": zodiac,
+            "cast_links_added": cast_links_added,
+        }
+    finally:
+        if owns_conn:
+            conn.close()
 
 
 def _resolve_country(det: dict) -> str:

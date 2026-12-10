@@ -17,7 +17,7 @@ from db import (
     init_db, seed_db, compute_zodiac_sign,
     hash_email_lookup, encrypt_pii, decrypt_pii, hash_session_token
 )
-from tmdb_sync import search_tmdb, import_tmdb_title, is_tmdb_configured
+from tmdb_sync import search_tmdb, search_tmdb_actors, import_tmdb_title, import_tmdb_actor, is_tmdb_configured
 
 PORT = 8080
 PUBLIC_DIR = os.path.join(os.path.dirname(__file__), "..", "public")
@@ -1207,8 +1207,8 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_json({"spotlights": spotlights})
                 return
 
-            # 25. /api/admin/tmdb/search (Admin & Moderator search TMDB catalog)
-            if path == "/api/admin/tmdb/search":
+            # 25. /api/admin/tmdb/search & /api/admin/tmdb/actors/search (Admin & Moderator search full TMDB database)
+            if path in ("/api/admin/tmdb/search", "/api/admin/tmdb/actors/search"):
                 if not user or user["role"] not in ("admin", "moderator"):
                     self.send_error_json("Moderator or Admin privileges required", 403)
                     return
@@ -1216,14 +1216,17 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                     self.send_error_json("TMDB API credentials are not configured on the server", 503)
                     return
                 q = query.get("q", [""])[0].strip()
-                m_type = query.get("type", ["all"])[0].strip()
+                m_type = "person" if path == "/api/admin/tmdb/actors/search" else query.get("type", ["all"])[0].strip().lower()
                 page = int(query.get("page", ["1"])[0] or 1)
                 if not q:
                     self.send_json({"results": [], "configured": True})
                     return
                 try:
-                    results = search_tmdb(q, media_type=m_type, page=page)
-                    self.send_json({"results": results, "configured": True})
+                    if m_type in ("person", "actor", "actors"):
+                        results = search_tmdb_actors(q, page=page)
+                    else:
+                        results = search_tmdb(q, media_type=m_type, page=page)
+                    self.send_json({"results": results, "configured": True, "page": page})
                 except Exception as e:
                     self.send_error_json(str(e), 502)
                 return
@@ -2290,6 +2293,32 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                         user["id"],
                         "import_tmdb",
                         f"Imported {tmdb_type}/{tmdb_id}: {result['title']} (+{result['actors_added']} actors)",
+                        conn=conn,
+                    )
+                    conn.commit()
+                    self.send_json({"success": True, **result})
+                except Exception as e:
+                    self.send_error_json(str(e), 502)
+                return
+
+            # 27. /api/admin/tmdb/actors/import (Admin & Moderator import any actor from TMDB)
+            if path == "/api/admin/tmdb/actors/import":
+                if not user or user["role"] not in ("admin", "moderator"):
+                    self.send_error_json("Moderator or Admin privileges required", 403)
+                    return
+                if not is_tmdb_configured():
+                    self.send_error_json("TMDB API credentials are not configured on the server", 503)
+                    return
+                tmdb_id = body.get("tmdb_id")
+                if not tmdb_id:
+                    self.send_error_json("Valid tmdb_id is required")
+                    return
+                try:
+                    result = import_tmdb_actor(int(tmdb_id), conn=conn, added_by=user["id"])
+                    self.log_moderation(
+                        user["id"],
+                        "import_tmdb_actor",
+                        f"Imported actor {result['name']} (TMDB person/{tmdb_id})",
                         conn=conn,
                     )
                     conn.commit()
