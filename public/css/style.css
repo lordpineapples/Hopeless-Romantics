@@ -226,13 +226,19 @@ a:hover {
 }
 
 .header-container {
-  max-width: 1380px;
+  max-width: 1440px;
+  width: 100%;
   margin: 0 auto;
-  padding: 0.75rem 1.5rem;
+  padding: 0.55rem 1rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1.25rem;
+  gap: 0.65rem;
+}
+
+.header-container nav {
+  min-width: 0;
+  flex-shrink: 1;
 }
 
 /* Carolyna Pro Black font support with calligraphy script fallback */
@@ -252,7 +258,7 @@ a:hover {
 .brand-logo {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.38rem;
   text-decoration: none;
   cursor: pointer;
   user-select: none;
@@ -260,8 +266,8 @@ a:hover {
 }
 
 .logo-cupid-img {
-  width: 47px;
-  height: 44px;
+  width: 38px;
+  height: 35px;
   display: inline-block;
   flex-shrink: 0;
   background-color: var(--logo-color);
@@ -283,9 +289,9 @@ a:hover {
 
 .logo-wordmark {
   font-family: 'Carolyna Pro Black', 'Carolyna W00 Black', 'Alex Brush', 'Great Vibes', cursive;
-  font-size: 1.85rem;
+  font-size: 1.5rem;
   font-weight: 700;
-  letter-spacing: 0.3px;
+  letter-spacing: 0.2px;
   line-height: 1.05;
   color: var(--logo-color);
   text-shadow: 0 2px 8px rgba(15, 8, 36, 0.38);
@@ -300,18 +306,18 @@ a:hover {
 .nav-links {
   display: flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.2rem;
   list-style: none;
 }
 
 .nav-link {
   display: flex;
   align-items: center;
-  gap: 0.45rem;
-  padding: 0.5rem 0.85rem;
+  gap: 0.3rem;
+  padding: 0.38rem 0.62rem;
   border-radius: var(--radius-full);
   color: var(--text-muted);
-  font-size: 0.88rem;
+  font-size: 0.82rem;
   font-weight: 600;
   cursor: pointer;
   transition: var(--transition);
@@ -461,8 +467,8 @@ a:hover {
 .user-menu-pill {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
-  padding: 0.35rem 0.75rem 0.35rem 0.4rem;
+  gap: 0.45rem;
+  padding: 0.28rem 0.65rem 0.28rem 0.32rem;
   background: var(--btn-secondary-bg);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-full);
@@ -475,17 +481,17 @@ a:hover {
 }
 
 .user-avatar-sm {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   object-fit: cover;
   border: none;
 }
 
 .user-pill-name {
-  font-size: 0.88rem;
+  font-size: 0.82rem;
   font-weight: 600;
-  max-width: 120px;
+  max-width: 105px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1617,19 +1623,19 @@ textarea.form-control {
    ========================================================================== */
 .header-search-form {
   position: relative;
-  flex: 1;
-  max-width: 280px;
-  min-width: 170px;
+  flex: 1 1 150px;
+  max-width: 215px;
+  min-width: 120px;
 }
 
 .header-search-input {
   width: 100%;
-  padding: 0.45rem 2.2rem 0.45rem 2rem;
+  padding: 0.38rem 1.85rem 0.38rem 1.7rem;
   border-radius: var(--radius-full);
   border: 1px solid var(--border-subtle);
   background: var(--bg-input);
   color: var(--text-main);
-  font-size: 0.84rem;
+  font-size: 0.8rem;
   outline: none;
   transition: var(--transition);
 }
@@ -2038,26 +2044,52 @@ textarea.form-control {
 }
 
 /* Responsive adjustments */
-@media (max-width: 1360px) {
+@media (max-width: 1220px) {
   .header-container {
-    padding: 0.65rem 1rem;
-    gap: 0.75rem;
+    padding: 0.5rem 0.85rem;
+    gap: 0.5rem;
   }
   .logo-wordmark {
-    font-size: 1.48rem;
+    font-size: 1.32rem;
   }
   .logo-cupid-img {
-    width: 38px;
-    height: 36px;
+    width: 32px;
+    height: 30px;
   }
   .nav-link {
-    padding: 0.42rem 0.65rem;
-    font-size: 0.82rem;
-    gap: 0.35rem;
+    padding: 0.34rem 0.48rem;
+    font-size: 0.77rem;
+    gap: 0.25rem;
   }
   .header-search-form {
-    min-width: 140px;
-    max-width: 200px;
+    min-width: 105px;
+    max-width: 165px;
+  }
+  .user-pill-name {
+    max-width: 82px;
+    font-size: 0.78rem;
+  }
+}
+
+@media (max-width: 1020px) {
+  .header-container {
+    flex-wrap: wrap;
+  }
+  .header-search-form {
+    order: 2;
+    max-width: 260px;
+  }
+  .header-actions {
+    order: 2;
+  }
+  .header-container nav {
+    order: 3;
+    width: 100%;
+  }
+  .nav-links {
+    width: 100%;
+    overflow-x: auto;
+    padding-bottom: 0.25rem;
   }
 }
 
@@ -2072,27 +2104,18 @@ textarea.form-control {
   .chat-sidebar {
     height: 240px;
   }
-  .header-container {
-    flex-wrap: wrap;
-  }
   .header-search-form {
-    order: 2;
     max-width: 100%;
-  }
-  .nav-links {
-    order: 3;
-    width: 100%;
-    overflow-x: auto;
-    padding-bottom: 0.5rem;
   }
   .media-list-row, .actor-list-row {
     flex-wrap: wrap;
   }
   .logo-wordmark {
-    font-size: 1.45rem;
+    font-size: 1.35rem;
   }
   .logo-cupid-img {
-    height: 36px;
+    width: 32px;
+    height: 30px;
   }
 }
 
