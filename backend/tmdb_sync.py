@@ -12,7 +12,11 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from db import compute_zodiac_sign, get_db, init_db, seed_db
+from db import (
+    DEFAULT_ACTOR_PHOTO, DEFAULT_ACTRESS_PHOTO,
+    compute_zodiac_sign, default_actor_photo, get_db, init_db,
+    normalize_actor_gender, seed_db
+)
 
 TMDB_API_BASE = "https://api.themoviedb.org/3"
 TMDB_IMG_POSTER = "https://image.tmdb.org/t/p/w500"
@@ -206,10 +210,12 @@ def search_tmdb_actors(query: str, page: int = 1) -> list[dict]:
             kt = (kf.get("title") or kf.get("name") or "").strip()
             if kt and kt not in known_titles:
                 known_titles.append(kt)
-        photo = f"{TMDB_IMG_POSTER}{r['profile_path']}" if r.get("profile_path") else ""
+        gender_str = normalize_actor_gender(r.get("gender"))
+        photo = f"{TMDB_IMG_POSTER}{r['profile_path']}" if r.get("profile_path") else default_actor_photo(gender_str)
         items.append({
             "tmdb_id": pid,
             "name": name,
+            "gender": gender_str,
             "photo_url": photo,
             "known_for_department": r.get("known_for_department") or "Acting",
             "known_for_titles": ", ".join(known_titles[:4]),
@@ -228,7 +234,8 @@ def import_tmdb_actor(tmdb_person_id: int, conn=None, added_by: int | None = Non
         raise ValueError(f"TMDB person/{pid} has no name")
 
     profile_path = det.get("profile_path") or ""
-    photo_url = f"{TMDB_IMG_POSTER}{profile_path}" if profile_path else ""
+    gender_str = normalize_actor_gender(det.get("gender"))
+    photo_url = f"{TMDB_IMG_POSTER}{profile_path}" if profile_path else default_actor_photo(gender_str)
     birth_date = (det.get("birthday") or "").strip()
     birth_year = int(birth_date[:4]) if len(birth_date) >= 4 and birth_date[:4].isdigit() else None
     zodiac = compute_zodiac_sign(birth_date) if birth_date else ""
@@ -266,20 +273,24 @@ def import_tmdb_actor(tmdb_person_id: int, conn=None, added_by: int | None = Non
             cur.execute("""
                 UPDATE actors
                 SET tmdb_id = COALESCE(tmdb_id, ?),
-                    photo_url = CASE WHEN (photo_url IS NULL OR photo_url = '') THEN ? ELSE photo_url END,
+                    gender = CASE WHEN (gender IS NULL OR gender = '') THEN ? ELSE gender END,
+                    photo_url = CASE
+                        WHEN (photo_url IS NULL OR photo_url = '' OR photo_url IN (?, ?)) THEN ?
+                        ELSE photo_url
+                    END,
                     birth_date = CASE WHEN (birth_date IS NULL OR birth_date = '') THEN ? ELSE birth_date END,
                     birth_year = COALESCE(birth_year, ?),
                     zodiac_sign = CASE WHEN (zodiac_sign IS NULL OR zodiac_sign = '') THEN ? ELSE zodiac_sign END,
                     bio = CASE WHEN (bio IS NULL OR bio = '') THEN ? ELSE bio END,
                     notable_works = ?
                 WHERE id = ?
-            """, (pid, photo_url, birth_date, birth_year, zodiac, bio, merged_works, actor_id))
+            """, (pid, gender_str, DEFAULT_ACTOR_PHOTO, DEFAULT_ACTRESS_PHOTO, photo_url, birth_date, birth_year, zodiac, bio, merged_works, actor_id))
         else:
             created = True
             cur.execute("""
-                INSERT INTO actors (name, photo_url, birth_year, birth_date, zodiac_sign, bio, notable_works, tmdb_id, added_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (name, photo_url, birth_year, birth_date, zodiac, bio, ", ".join(notable_titles), pid, added_by))
+                INSERT INTO actors (name, photo_url, gender, birth_year, birth_date, zodiac_sign, bio, notable_works, tmdb_id, added_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (name, photo_url, gender_str, birth_year, birth_date, zodiac, bio, ", ".join(notable_titles), pid, added_by))
             actor_id = cur.lastrowid
 
         # Automatically link any existing catalog movies/dramas matching this actor's TMDB credits
@@ -411,7 +422,8 @@ def _upsert_actor_from_cast(
             person_cache[tmdb_pid] = p_det
 
     profile_path = p_det.get("profile_path") or cast_entry.get("profile_path") or ""
-    photo_url = f"{TMDB_IMG_POSTER}{profile_path}" if profile_path else ""
+    gender_str = normalize_actor_gender(p_det.get("gender") or cast_entry.get("gender"))
+    photo_url = f"{TMDB_IMG_POSTER}{profile_path}" if profile_path else default_actor_photo(gender_str)
     birth_date = (p_det.get("birthday") or "").strip()
     birth_year = int(birth_date[:4]) if len(birth_date) >= 4 and birth_date[:4].isdigit() else None
     zodiac = compute_zodiac_sign(birth_date) if birth_date else ""
@@ -425,20 +437,24 @@ def _upsert_actor_from_cast(
         cur.execute("""
             UPDATE actors
             SET tmdb_id = COALESCE(tmdb_id, ?),
-                photo_url = CASE WHEN (photo_url IS NULL OR photo_url = '') THEN ? ELSE photo_url END,
+                gender = CASE WHEN (gender IS NULL OR gender = '') THEN ? ELSE gender END,
+                photo_url = CASE
+                    WHEN (photo_url IS NULL OR photo_url = '' OR photo_url IN (?, ?)) THEN ?
+                    ELSE photo_url
+                END,
                 birth_date = CASE WHEN (birth_date IS NULL OR birth_date = '') THEN ? ELSE birth_date END,
                 birth_year = COALESCE(birth_year, ?),
                 zodiac_sign = CASE WHEN (zodiac_sign IS NULL OR zodiac_sign = '') THEN ? ELSE zodiac_sign END,
                 bio = CASE WHEN (bio IS NULL OR bio = '') THEN ? ELSE bio END,
                 notable_works = ?
             WHERE id = ?
-        """, (tmdb_pid, photo_url, birth_date, birth_year, zodiac, bio, merged_works, existing["id"]))
+        """, (tmdb_pid, gender_str, DEFAULT_ACTOR_PHOTO, DEFAULT_ACTRESS_PHOTO, photo_url, birth_date, birth_year, zodiac, bio, merged_works, existing["id"]))
         return existing["id"], False
 
     cur.execute("""
-        INSERT INTO actors (name, photo_url, birth_year, birth_date, zodiac_sign, bio, notable_works, tmdb_id, added_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (name, photo_url, birth_year, birth_date, zodiac, bio, media_title, tmdb_pid, added_by))
+        INSERT INTO actors (name, photo_url, gender, birth_year, birth_date, zodiac_sign, bio, notable_works, tmdb_id, added_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (name, photo_url, gender_str, birth_year, birth_date, zodiac, bio, media_title, tmdb_pid, added_by))
     return cur.lastrowid, True
 
 
@@ -640,17 +656,66 @@ def run_batch_sync(pages_per_bucket: int = 2, max_cast: int = 8, fetch_actor_det
     return stats
 
 
+def backfill_missing_actor_photos(delay: float = 0.03) -> dict:
+    """Populate gender & gender-appropriate default photos for actors missing a photo_url."""
+    init_db()
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT id, name, tmdb_id, gender, photo_url
+        FROM actors
+        WHERE photo_url IS NULL OR photo_url = '' OR photo_url IN (?, ?)
+    """, (DEFAULT_ACTOR_PHOTO, DEFAULT_ACTRESS_PHOTO))
+    rows = cur.fetchall()
+    updated = 0
+    tmdb_fetched = 0
+    has_creds = is_tmdb_configured()
+    try:
+        for row in rows:
+            cur_photo = (row["photo_url"] or "").strip()
+            cur_gender = normalize_actor_gender(row["gender"])
+            new_photo = cur_photo
+            new_gender = cur_gender
+
+            if has_creds and row["tmdb_id"] and (not cur_gender or not cur_photo):
+                try:
+                    det = tmdb_get(f"/person/{int(row['tmdb_id'])}", {"language": "en-US"}, delay=delay)
+                    tmdb_fetched += 1
+                    g = normalize_actor_gender(det.get("gender"))
+                    if g and not new_gender:
+                        new_gender = g
+                    if (not new_photo) and det.get("profile_path"):
+                        new_photo = f"{TMDB_IMG_POSTER}{det['profile_path']}"
+                except Exception:
+                    pass
+
+            if not new_photo or new_photo in (DEFAULT_ACTOR_PHOTO, DEFAULT_ACTRESS_PHOTO):
+                new_photo = default_actor_photo(new_gender)
+
+            if new_photo != cur_photo or new_gender != (row["gender"] or ""):
+                cur.execute("UPDATE actors SET photo_url = ?, gender = ? WHERE id = ?", (new_photo, new_gender, row["id"]))
+                updated += 1
+        conn.commit()
+    finally:
+        conn.close()
+    return {"checked": len(rows), "tmdb_fetched": tmdb_fetched, "updated": updated}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Batch sync rom-coms & cast from TMDB into HPLR.")
     parser.add_argument("--pages", type=int, default=2, help="TMDB discovery pages per category bucket (20 titles/page)")
     parser.add_argument("--cast", type=int, default=8, help="Max top billed cast members to link per title")
     parser.add_argument("--skip-actor-details", action="store_true", help="Skip individual /person/{id} birthday/bio lookups")
+    parser.add_argument("--backfill-photos", action="store_true", help="Backfill gender & default photos for existing actors missing photos")
     args = parser.parse_args()
 
-    summary = run_batch_sync(
-        pages_per_bucket=args.pages,
-        max_cast=args.cast,
-        fetch_actor_details=not args.skip_actor_details,
-    )
-    print("\n=== TMDB Batch Sync Complete ===")
-    print(json.dumps(summary, indent=2))
+    if args.backfill_photos:
+        print(json.dumps(backfill_missing_actor_photos(), indent=2))
+    else:
+        summary = run_batch_sync(
+            pages_per_bucket=args.pages,
+            max_cast=args.cast,
+            fetch_actor_details=not args.skip_actor_details,
+        )
+        print("\n=== TMDB Batch Sync Complete ===")
+        print(json.dumps(summary, indent=2))

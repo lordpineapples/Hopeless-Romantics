@@ -1685,8 +1685,17 @@ class HPLRApp {
     }
   }
 
+  getActorPhotoUrl(actor) {
+    if (actor && actor.photo_url) return actor.photo_url;
+    if (actor && actor.actor_photo) return actor.actor_photo;
+    const g = (actor && actor.gender ? String(actor.gender) : '').toLowerCase();
+    return (g === 'female' || g === 'actress' || g === '1')
+      ? '/images/default-actress.png'
+      : '/images/default-actor.png';
+  }
+
   renderActorCardHtml(a) {
-    const photo = a.photo_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80';
+    const photo = this.getActorPhotoUrl(a);
     const bday = this.formatActorBirthday(a.birth_date, a.birth_year);
     const sign = a.zodiac_sign || this.getZodiacSign(a.birth_date);
     return `
@@ -1706,7 +1715,7 @@ class HPLRApp {
   }
 
   renderActorListRowHtml(a) {
-    const photo = a.photo_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80';
+    const photo = this.getActorPhotoUrl(a);
     const bday = this.formatActorBirthday(a.birth_date, a.birth_year);
     const sign = a.zodiac_sign || this.getZodiacSign(a.birth_date);
     return `
@@ -1739,7 +1748,7 @@ class HPLRApp {
       const a = res.actor;
       titleEl.innerText = a.name;
 
-      const photo = a.photo_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80';
+      const photo = this.getActorPhotoUrl(a);
       const isModOrAdmin = this.currentUser && (this.currentUser.role === 'admin' || this.currentUser.role === 'moderator');
       const isAdmin = this.currentUser && this.currentUser.role === 'admin';
 
@@ -1988,7 +1997,7 @@ class HPLRApp {
       const castHtml = (m.cast || []).map(c => `
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.65rem; background: var(--bg-surface-subtle); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 0.5rem 0.75rem;">
           <div style="display: flex; align-items: center; gap: 0.75rem; min-width: 0; cursor: pointer;" onclick="app.closeModal('modal-media-detail'); app.showActorDetail(${c.id})">
-            <img src="${this.escapeHtml(c.photo_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=120&q=80')}" style="width: 44px; height: 44px; border-radius: 50%; object-fit: cover; flex-shrink: 0;">
+            <img src="${this.escapeHtml(this.getActorPhotoUrl(c))}" style="width: 44px; height: 44px; border-radius: 50%; object-fit: cover; flex-shrink: 0;">
             <div style="min-width: 0;">
               <div style="font-weight: 700; font-size: 0.88rem; color: var(--text-heading); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${this.escapeHtml(c.name)}</div>
               <div style="font-size: 0.75rem; color: var(--pink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${this.escapeHtml(c.character_name || (c.is_lead ? 'Main Character' : 'Supporting'))}</div>
@@ -2657,8 +2666,8 @@ class HPLRApp {
 
   renderPitchCardHtml(p) {
     const banner = p.banner_url || 'https://images.unsplash.com/photo-1518199266791-5375a83190b7?auto=format&fit=crop&w=800&q=80';
-    const l1Photo = p.lead1_photo || 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=200&q=80';
-    const l2Photo = p.lead2_photo || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80';
+    const l1Photo = p.lead1_photo || this.getActorPhotoUrl({ gender: p.lead1_gender });
+    const l2Photo = p.lead2_photo || this.getActorPhotoUrl({ gender: p.lead2_gender });
 
     const tropesList = (p.tropes || '').split(',').map(t => t.trim()).filter(Boolean);
     const tropesHtml = tropesList.slice(0, 3).map(t => `<span class="trope-tag">${this.escapeHtml(t)}</span>`).join('');
@@ -2774,7 +2783,7 @@ class HPLRApp {
     }
 
     listEl.innerHTML = this.pitchCast.map((member, idx) => {
-      const photo = member.photo_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=100&q=80';
+      const photo = this.getActorPhotoUrl(member);
       return `
         <div class="cast-member-chip">
           <div style="display: flex; align-items: center; gap: 0.7rem;">
@@ -2863,7 +2872,7 @@ class HPLRApp {
     const matches = this.actors.filter(a => a.name.toLowerCase().includes(q)).slice(0, 6);
     if (matches.length > 0) {
       suggestionsEl.innerHTML = matches.map(a => {
-        const photo = a.photo_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=100&q=80';
+        const photo = this.getActorPhotoUrl(a);
         return `
           <div class="actor-suggestion-item" onclick="app.selectCatalogActorForPitch(${a.id})">
             <img src="${this.escapeHtml(photo)}" style="width: 26px; height: 26px; border-radius: 50%; object-fit: cover;">
@@ -2986,7 +2995,7 @@ class HPLRApp {
       const extraCast = castMembers.slice(2);
 
       const extraCastHtml = extraCast.map(s => {
-        const photo = s.actor_photo || s.photo_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=100&q=80';
+        const photo = this.getActorPhotoUrl(s);
         const clickable = s.actor_id ? `style="cursor:pointer;" onclick="app.showActorDetail(${s.actor_id})"` : '';
         return `
           <div ${clickable} style="display: flex; align-items: center; gap: 0.6rem; background: var(--bg-surface-subtle); padding: 0.45rem 0.75rem; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle);">
@@ -3041,7 +3050,7 @@ class HPLRApp {
           <!-- Leads comparison -->
           <div style="display: flex; align-items: center; justify-content: space-around; background: rgba(244, 114, 182, 0.08); border: 1px solid var(--border-pink); border-radius: var(--radius-md); padding: 1.25rem; margin-bottom: 1.25rem;">
             <div ${l1Click}>
-              <img src="${this.escapeHtml(p.lead1_photo || 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=200&q=80')}" style="width: 80px; height: 80px; border-radius: 50%; object-fit: cover; margin-bottom: 0.4rem;">
+              <img src="${this.escapeHtml(p.lead1_photo || this.getActorPhotoUrl({ gender: p.lead1_gender }))}" style="width: 80px; height: 80px; border-radius: 50%; object-fit: cover; margin-bottom: 0.4rem;">
               <div style="font-weight: 800; color: var(--text-heading);">${this.escapeHtml(p.lead1_name || 'Lead 1')}</div>
               <div style="font-size: 0.8rem; color: var(--text-dim); font-style: italic;">As "${this.escapeHtml(p.lead1_role_name || 'Lead')}"</div>
             </div>
@@ -3049,7 +3058,7 @@ class HPLRApp {
             <div style="font-size: 2.2rem; color: var(--pink-primary); animation: pulseHeart 2s infinite ease-in-out;">♥︎</div>
 
             <div ${l2Click}>
-              <img src="${this.escapeHtml(p.lead2_photo || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80')}" style="width: 80px; height: 80px; border-radius: 50%; object-fit: cover; margin-bottom: 0.4rem;">
+              <img src="${this.escapeHtml(p.lead2_photo || this.getActorPhotoUrl({ gender: p.lead2_gender }))}" style="width: 80px; height: 80px; border-radius: 50%; object-fit: cover; margin-bottom: 0.4rem;">
               <div style="font-weight: 800; color: var(--text-heading);">${this.escapeHtml(p.lead2_name || 'Lead 2')}</div>
               <div style="font-size: 0.8rem; color: var(--text-dim); font-style: italic;">As "${this.escapeHtml(p.lead2_role_name || 'Love Interest')}"</div>
             </div>
@@ -4432,7 +4441,7 @@ class HPLRApp {
       resultsBox.innerHTML = `
         <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0.85rem;">
           ${people.map(p => {
-            const photo = p.photo_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80';
+            const photo = this.getActorPhotoUrl(p);
             const knownRaw = Array.isArray(p.known_for_titles) ? p.known_for_titles.join(', ') : (p.known_for_titles || '');
             const known = knownRaw || 'Notable works fetched on import';
             return `
@@ -4627,7 +4636,7 @@ class HPLRApp {
         <tr style="border-bottom: 1px solid var(--border-row);">
           <td style="padding: 0.65rem;">
             <div style="display: flex; align-items: center; gap: 0.6rem;">
-              <img src="${this.escapeHtml(a.photo_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=100&q=80')}" style="width: 34px; height: 34px; border-radius: 50%; object-fit: cover;">
+              <img src="${this.escapeHtml(this.getActorPhotoUrl(a))}" style="width: 34px; height: 34px; border-radius: 50%; object-fit: cover;">
               <div>
                 <strong style="color: var(--text-heading); cursor: pointer;" onclick="app.showActorDetail(${a.id})">${this.escapeHtml(a.name)}</strong>
                 ${a.notable_works ? `<div style="font-size: 0.74rem; color: var(--text-dim);">${this.escapeHtml(a.notable_works)}</div>` : ''}
@@ -4659,6 +4668,9 @@ class HPLRApp {
     if (!a) return;
     document.getElementById('edit-actor-id').value = a.id;
     document.getElementById('edit-actor-name').value = a.name || '';
+    if (document.getElementById('edit-actor-gender')) {
+      document.getElementById('edit-actor-gender').value = a.gender || '';
+    }
     document.getElementById('edit-actor-birth-date').value = a.birth_date || '';
     document.getElementById('edit-actor-zodiac').value = a.zodiac_sign || this.getZodiacSign(a.birth_date) || '';
     document.getElementById('edit-actor-photo').value = a.photo_url || '';
@@ -4674,6 +4686,7 @@ class HPLRApp {
     const zodiac_sign = document.getElementById('edit-actor-zodiac').value.trim() || this.getZodiacSign(birth_date);
     const payload = {
       name: document.getElementById('edit-actor-name').value.trim(),
+      gender: document.getElementById('edit-actor-gender') ? document.getElementById('edit-actor-gender').value : '',
       birth_date,
       zodiac_sign,
       birth_year: birth_date && birth_date.length >= 4 ? Number(birth_date.slice(0, 4)) : null,
@@ -4709,6 +4722,7 @@ class HPLRApp {
   async submitNewActor(e) {
     e.preventDefault();
     const name = document.getElementById('admin-actor-name').value.trim();
+    const gender = document.getElementById('admin-actor-gender') ? document.getElementById('admin-actor-gender').value : '';
     const birth_date = document.getElementById('admin-actor-birth-date').value.trim();
     const zodiac_sign = document.getElementById('admin-actor-zodiac').value.trim() || this.getZodiacSign(birth_date);
     const birth_year = birth_date && birth_date.length >= 4 ? Number(birth_date.slice(0, 4)) : null;
@@ -4719,7 +4733,7 @@ class HPLRApp {
     try {
       await this.request('/admin/actors', {
         method: 'POST',
-        body: { name, birth_year, birth_date, zodiac_sign, photo_url, notable_works, bio }
+        body: { name, gender, birth_year, birth_date, zodiac_sign, photo_url, notable_works, bio }
       });
       this.showToast(`Added ${name} to Actor Library! \u2605\ufe0e`);
       e.target.reset();

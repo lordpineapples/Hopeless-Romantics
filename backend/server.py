@@ -13,8 +13,9 @@ import uuid
 import email.parser
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from db import (
+    DEFAULT_ACTOR_PHOTO, DEFAULT_ACTRESS_PHOTO,
     get_db, hash_password, verify_password, needs_password_rehash,
-    init_db, seed_db, compute_zodiac_sign,
+    init_db, seed_db, compute_zodiac_sign, normalize_actor_gender, default_actor_photo,
     hash_email_lookup, encrypt_pii, decrypt_pii, hash_session_token
 )
 from tmdb_sync import search_tmdb, search_tmdb_actors, import_tmdb_title, import_tmdb_actor, is_tmdb_configured
@@ -324,11 +325,12 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
             if isinstance(entry, dict):
                 item = dict(entry)
                 if item.get("actor_id"):
-                    cur.execute("SELECT name, photo_url FROM actors WHERE id = ?", (item["actor_id"],))
+                    cur.execute("SELECT name, photo_url, gender FROM actors WHERE id = ?", (item["actor_id"],))
                     act_row = cur.fetchone()
                     if act_row:
                         item["actor_name"] = act_row["name"]
-                        item["photo_url"] = act_row["photo_url"] or item.get("photo_url", "")
+                        item["gender"] = act_row["gender"] or ""
+                        item["photo_url"] = act_row["photo_url"] or item.get("photo_url") or default_actor_photo(act_row["gender"])
                         item["actor_photo"] = item["photo_url"]
                 else:
                     item["actor_photo"] = item.get("photo_url", "")
@@ -364,10 +366,12 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
         # Populate lead1/lead2 display fields even when lead actors are custom (not in catalog)
         if not p_dict.get("lead1_name") and len(full_cast) > 0:
             p_dict["lead1_name"] = full_cast[0].get("actor_name", "Lead 1")
+            p_dict["lead1_gender"] = full_cast[0].get("gender", "")
             p_dict["lead1_photo"] = full_cast[0].get("photo_url", "")
             p_dict["lead1_role_name"] = full_cast[0].get("role_name", "")
         if not p_dict.get("lead2_name") and len(full_cast) > 1:
             p_dict["lead2_name"] = full_cast[1].get("actor_name", "Lead 2")
+            p_dict["lead2_gender"] = full_cast[1].get("gender", "")
             p_dict["lead2_photo"] = full_cast[1].get("photo_url", "")
             p_dict["lead2_role_name"] = full_cast[1].get("role_name", "")
         return p_dict
@@ -632,8 +636,8 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                     return
                 cur.execute("""
                     SELECT p.*, u.username as author_username, u.display_name as author_name, u.avatar_url as author_avatar,
-                           a1.name as lead1_name, a1.photo_url as lead1_photo,
-                           a2.name as lead2_name, a2.photo_url as lead2_photo,
+                           a1.name as lead1_name, a1.photo_url as lead1_photo, a1.gender as lead1_gender,
+                           a2.name as lead2_name, a2.photo_url as lead2_photo, a2.gender as lead2_gender,
                            (SELECT COUNT(*) FROM likes WHERE target_type = 'pitch' AND target_id = p.id) as likes_count,
                            (SELECT COUNT(*) FROM pitch_comments WHERE pitch_id = p.id) as comments_count
                     FROM custom_pitches p
@@ -755,7 +759,7 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
 
                 # Fetch cast
                 cur.execute("""
-                    SELECT a.id, a.name, a.photo_url, mc.character_name, mc.is_lead
+                    SELECT a.id, a.name, a.photo_url, a.gender, mc.character_name, mc.is_lead
                     FROM media_cast mc
                     JOIN actors a ON mc.actor_id = a.id
                     WHERE mc.media_id = ?
@@ -1024,8 +1028,8 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                 sql = """
                     SELECT p.*,
                            u.username as author_username, u.display_name as author_name, u.avatar_url as author_avatar, u.role as author_role,
-                           a1.name as lead1_name, a1.photo_url as lead1_photo,
-                           a2.name as lead2_name, a2.photo_url as lead2_photo,
+                           a1.name as lead1_name, a1.photo_url as lead1_photo, a1.gender as lead1_gender,
+                           a2.name as lead2_name, a2.photo_url as lead2_photo, a2.gender as lead2_gender,
                            (SELECT COUNT(*) FROM likes WHERE target_type = 'pitch' AND target_id = p.id) as likes_count,
                            (SELECT COUNT(*) FROM pitch_comments WHERE pitch_id = p.id) as comments_count
                     FROM custom_pitches p
@@ -1057,8 +1061,8 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                 cur.execute("""
                     SELECT p.*,
                            u.username as author_username, u.display_name as author_name, u.avatar_url as author_avatar, u.role as author_role,
-                           a1.name as lead1_name, a1.photo_url as lead1_photo,
-                           a2.name as lead2_name, a2.photo_url as lead2_photo,
+                           a1.name as lead1_name, a1.photo_url as lead1_photo, a1.gender as lead1_gender,
+                           a2.name as lead2_name, a2.photo_url as lead2_photo, a2.gender as lead2_gender,
                            (SELECT COUNT(*) FROM likes WHERE target_type = 'pitch' AND target_id = p.id) as likes_count
                     FROM custom_pitches p
                     JOIN users u ON p.author_id = u.id
@@ -2276,9 +2280,11 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                         actor_id = a_row["id"]
                         actor_name = a_row["name"]
                     else:
+                        gender_str = normalize_actor_gender(body.get("gender"))
+                        resolved_photo = photo_url or default_actor_photo(gender_str)
                         cur.execute(
-                            "INSERT INTO actors (name, photo_url, added_by) VALUES (?, ?, ?)",
-                            (actor_name, photo_url, user["id"])
+                            "INSERT INTO actors (name, photo_url, gender, added_by) VALUES (?, ?, ?, ?)",
+                            (actor_name, resolved_photo, gender_str, user["id"])
                         )
                         actor_id = cur.lastrowid
                         created_actor = True
@@ -2301,7 +2307,7 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                 )
                 conn.commit()
                 cur.execute("""
-                    SELECT a.id, a.name, a.photo_url, mc.character_name, mc.is_lead
+                    SELECT a.id, a.name, a.photo_url, a.gender, mc.character_name, mc.is_lead
                     FROM media_cast mc
                     JOIN actors a ON mc.actor_id = a.id
                     WHERE mc.media_id = ?
@@ -2321,7 +2327,8 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                     self.send_error_json("Moderator or Admin privileges required", 403)
                     return
                 name = body.get("name", "").strip()
-                photo = body.get("photo_url", "").strip()
+                gender_str = normalize_actor_gender(body.get("gender"))
+                photo = body.get("photo_url", "").strip() or default_actor_photo(gender_str)
                 birth_date = body.get("birth_date", "").strip()
                 zodiac_sign = body.get("zodiac_sign", "").strip()
                 year = body.get("birth_year") or None
@@ -2337,9 +2344,9 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                     return
 
                 cur.execute("""
-                    INSERT INTO actors (name, photo_url, birth_year, birth_date, zodiac_sign, bio, notable_works, added_by)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """, (name, photo, year, birth_date, zodiac_sign, bio, works, user["id"]))
+                    INSERT INTO actors (name, photo_url, gender, birth_year, birth_date, zodiac_sign, bio, notable_works, added_by)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (name, photo, gender_str, year, birth_date, zodiac_sign, bio, works, user["id"]))
                 a_id = cur.lastrowid
                 self.log_moderation(user["id"], "add_actor", f"Added actor: {name} (ID {a_id})", conn=conn)
                 conn.commit()
@@ -2995,6 +3002,10 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                 if not name:
                     self.send_error_json("Actor name is required")
                     return
+                cur.execute("SELECT gender FROM actors WHERE id = ?", (a_id,))
+                cur_act = cur.fetchone()
+                gender_str = normalize_actor_gender(body.get("gender")) if "gender" in body else normalize_actor_gender(cur_act["gender"] if cur_act else "")
+                photo_val = body.get("photo_url", "").strip() or default_actor_photo(gender_str)
                 birth_date = body.get("birth_date", "").strip()
                 zodiac_sign = body.get("zodiac_sign", "").strip()
                 birth_val = body.get("birth_year")
@@ -3009,11 +3020,12 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
 
                 cur.execute("""
                     UPDATE actors
-                    SET name = ?, photo_url = ?, birth_year = ?, birth_date = ?, zodiac_sign = ?, bio = ?, notable_works = ?
+                    SET name = ?, photo_url = ?, gender = ?, birth_year = ?, birth_date = ?, zodiac_sign = ?, bio = ?, notable_works = ?
                     WHERE id = ?
                 """, (
                     name,
-                    body.get("photo_url", "").strip(),
+                    photo_val,
+                    gender_str,
                     birth_int,
                     birth_date,
                     zodiac_sign,
@@ -3451,7 +3463,7 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                 )
                 conn.commit()
                 cur.execute("""
-                    SELECT a.id, a.name, a.photo_url, mc.character_name, mc.is_lead
+                    SELECT a.id, a.name, a.photo_url, a.gender, mc.character_name, mc.is_lead
                     FROM media_cast mc
                     JOIN actors a ON mc.actor_id = a.id
                     WHERE mc.media_id = ?

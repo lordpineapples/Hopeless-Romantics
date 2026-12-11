@@ -22,6 +22,19 @@ except ImportError:
     InvalidToken = Exception
 
 DB_PATH = os.environ.get("DB_PATH") or os.path.join(os.path.dirname(__file__), "..", "data", "hplr.db")
+DEFAULT_ACTOR_PHOTO = "/images/default-actor.png"
+DEFAULT_ACTRESS_PHOTO = "/images/default-actress.png"
+
+def normalize_actor_gender(gender_val) -> str:
+    """Normalize TMDB numeric gender codes (1=female, 2=male) or string labels."""
+    if gender_val in (1, "1", "female", "actress", "Female", "Actress", "F", "f"):
+        return "female"
+    if gender_val in (2, "2", "male", "actor", "Male", "Actor", "M", "m"):
+        return "male"
+    return ""
+
+def default_actor_photo(gender_val="") -> str:
+    return DEFAULT_ACTRESS_PHOTO if normalize_actor_gender(gender_val) == "female" else DEFAULT_ACTOR_PHOTO
 
 ZODIAC_RANGES = [
     ((1, 1), (1, 19), "Capricorn \u2651\ufe0e"),
@@ -661,10 +674,15 @@ def init_db():
         if "edited_at" not in cols:
             cur.execute(f"ALTER TABLE {tbl} ADD COLUMN edited_at TIMESTAMP DEFAULT NULL")
 
-    # Safe column migrations for actors full birthday + star sign + TMDB ID
+    # Safe column migrations for actors full birthday + star sign + TMDB ID + gender
     cur.execute("PRAGMA table_info(actors)")
     existing_actor_cols = {row[1] for row in cur.fetchall()}
-    for col_name, col_def in [("birth_date", "TEXT DEFAULT ''"), ("zodiac_sign", "TEXT DEFAULT ''"), ("tmdb_id", "INTEGER DEFAULT NULL")]:
+    for col_name, col_def in [
+        ("birth_date", "TEXT DEFAULT ''"),
+        ("zodiac_sign", "TEXT DEFAULT ''"),
+        ("tmdb_id", "INTEGER DEFAULT NULL"),
+        ("gender", "TEXT DEFAULT ''"),
+    ]:
         if col_name not in existing_actor_cols:
             cur.execute(f"ALTER TABLE actors ADD COLUMN {col_name} {col_def}")
     cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_actors_tmdb ON actors(tmdb_id) WHERE tmdb_id IS NOT NULL")
