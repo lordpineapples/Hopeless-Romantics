@@ -376,9 +376,11 @@ def _extract_tags(det: dict, tmdb_type: str) -> str:
 
     kw_block = det.get("keywords", {})
     raw_kws = kw_block.get("keywords") if tmdb_type == "movie" else kw_block.get("results")
-    for k in (raw_kws or []):
-        name = (k.get("name") or "").strip().lower()
-        if not name or name in NOISE_KEYWORDS:
+    kw_names = [(k.get("name") or "").strip().lower() for k in (raw_kws or []) if (k.get("name") or "").strip()]
+    if "Romance" in genres or "romance" in kw_names:
+        add_tag("Romance")
+    for name in kw_names:
+        if name in NOISE_KEYWORDS:
             continue
         pretty = "Rom-Com" if name == "romcom" else name.title()
         add_tag(pretty)
@@ -603,16 +605,52 @@ DISCOVERY_BUCKETS = [
 ]
 
 
-def run_batch_sync(pages_per_bucket: int = 2, max_cast: int = 8, fetch_actor_details: bool = True) -> dict:
-    """Batch-discover and import rom-coms across Western, Korean, and Chinese movies & TV dramas."""
+ROMANCE_BUCKETS = [
+    ("Top Classic & Iconic Romance Movies", "movie", {"with_genres": "10749", "without_genres": "16", "vote_count.gte": 400, "sort_by": "vote_count.desc"}),
+    ("Popular Romance Movies", "movie", {"with_genres": "10749", "without_genres": "16", "vote_count.gte": 120, "sort_by": "popularity.desc"}),
+    ("Korean Romance Movies", "movie", {"with_genres": "10749", "without_genres": "16", "with_original_language": "ko", "vote_count.gte": 10, "sort_by": "popularity.desc"}),
+    ("Chinese Romance Movies", "movie", {"with_genres": "10749", "without_genres": "16", "with_original_language": "zh", "vote_count.gte": 5, "sort_by": "popularity.desc"}),
+    ("English Romance TV Shows & Series", "tv", {"with_keywords": "9840", "without_genres": "16,10767,10764,99", "with_original_language": "en", "vote_count.gte": 40, "sort_by": "popularity.desc"}),
+    ("Top-Rated English Romance Dramas", "tv", {"with_genres": "18", "with_keywords": "9840", "without_genres": "16,10767,10764,99", "with_original_language": "en", "vote_count.gte": 80, "sort_by": "vote_count.desc"}),
+    ("Korean Romance Dramas", "tv", {"with_keywords": "9840", "without_genres": "16,10767,10764,99", "with_original_language": "ko", "vote_count.gte": 10, "sort_by": "popularity.desc"}),
+    ("Chinese Romance Dramas", "tv", {"with_keywords": "9840", "without_genres": "16,10767,10764,99", "with_original_language": "zh", "vote_count.gte": 5, "sort_by": "popularity.desc"}),
+    ("Japanese & Global Romance Dramas", "tv", {"with_keywords": "9840", "without_genres": "16,10767,10764,99", "with_original_language": "ja|es|tr|fr|th", "vote_count.gte": 15, "sort_by": "popularity.desc"}),
+]
+
+
+def run_batch_sync(
+    pages_per_bucket: int = 2,
+    max_cast: int = 8,
+    fetch_actor_details: bool = True,
+    mode: str = "romcom",
+    skip_existing: bool = True,
+) -> dict:
+    """Batch-discover and import rom-coms and/or romance titles + cast from TMDB."""
     init_db()
     seed_db()
     conn = get_db()
     person_cache = {}
-    stats = {"media_created": 0, "media_updated": 0, "actors_added": 0, "cast_links": 0, "errors": 0}
+    stats = {"media_created": 0, "media_updated": 0, "skipped_existing": 0, "actors_added": 0, "cast_links": 0, "errors": 0}
+
+    buckets = (
+        DISCOVERY_BUCKETS if mode == "romcom" else
+        ROMANCE_BUCKETS if mode == "romance" else
+        DISCOVERY_BUCKETS + ROMANCE_BUCKETS
+    )
+
+    existing_keys = set()
+    if skip_existing:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT m.tmdb_type, m.tmdb_id
+            FROM media_items m
+            WHERE m.tmdb_id IS NOT NULL
+              AND EXISTS (SELECT 1 FROM media_cast mc WHERE mc.media_id = m.id)
+        """)
+        existing_keys = {(r["tmdb_type"] or "", int(r["tmdb_id"])) for r in cur.fetchall()}
 
     try:
-        for bucket_name, mt, params in DISCOVERY_BUCKETS:
+        for bucket_name, mt, params in buckets:
             print(f"\n==> Syncing: {bucket_name} ({pages_per_bucket} page(s))...")
             for page in range(1, pages_per_bucket + 1):
                 q = {**params, "page": page, "include_adult": "false", "language": "en-US"}
@@ -629,15 +667,20 @@ def run_batch_sync(pages_per_bucket: int = 2, max_cast: int = 8, fetch_actor_det
                 for item in results:
                     if not item.get("poster_path") or not (item.get("overview") or "").strip():
                         continue
+                    tid = int(item["id"])
+                    if skip_existing and (mt, tid) in existing_keys:
+                        stats["skipped_existing"] += 1
+                        continue
                     try:
                         out = import_tmdb_title(
                             mt,
-                            int(item["id"]),
+                            tid,
                             max_cast=max_cast,
                             fetch_actor_details=fetch_actor_details,
                             conn=conn,
                             person_cache=person_cache,
                         )
+                        existing_keys.add((mt, tid))
                         if out["created"]:
                             stats["media_created"] += 1
                         else:
@@ -705,6 +748,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Batch sync rom-coms & cast from TMDB into HPLR.")
     parser.add_argument("--pages", type=int, default=2, help="TMDB discovery pages per category bucket (20 titles/page)")
     parser.add_argument("--cast", type=int, default=8, help="Max top billed cast members to link per title")
+    parser.add_argument("--mode", choices=["romcom", "romance", "all"], default="romcom", help="Discovery bucket preset")
+    parser.add_argument("--refresh-existing", action="store_true", help="Re-fetch titles already in catalog")
     parser.add_argument("--skip-actor-details", action="store_true", help="Skip individual /person/{id} birthday/bio lookups")
     parser.add_argument("--backfill-photos", action="store_true", help="Backfill gender & default photos for existing actors missing photos")
     args = parser.parse_args()
@@ -716,6 +761,8 @@ if __name__ == "__main__":
             pages_per_bucket=args.pages,
             max_cast=args.cast,
             fetch_actor_details=not args.skip_actor_details,
+            mode=args.mode,
+            skip_existing=not args.refresh_existing,
         )
         print("\n=== TMDB Batch Sync Complete ===")
         print(json.dumps(summary, indent=2))
