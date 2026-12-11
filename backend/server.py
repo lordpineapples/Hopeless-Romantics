@@ -1671,7 +1671,12 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                     self.send_error_json("Unauthorized", 401)
                     return
                 media_id = int(m_status.group(1))
-                status = body.get("status", "to_be_watched")
+                status = (body.get("status") or "").strip()
+                if status in ("", "remove", "none"):
+                    cur.execute("DELETE FROM user_media_ratings WHERE user_id = ? AND media_id = ?", (user["id"], media_id))
+                    conn.commit()
+                    self.send_json({"success": True, "status": None})
+                    return
                 if status not in ("to_be_watched", "watching", "completed", "dropped"):
                     self.send_error_json("Invalid watchlist status")
                     return
@@ -3654,6 +3659,18 @@ class HPLRRequestHandler(http.server.SimpleHTTPRequestHandler):
                     return
                 pl_id = int(m_mpl_del.group(1))
                 cur.execute("DELETE FROM user_music_playlists WHERE id = ? AND user_id = ?", (pl_id, user["id"]))
+                conn.commit()
+                self.send_json({"success": True})
+                return
+
+            # 15. /api/media/<id>/status or /api/watchlist/<id> (Remove movie/TV show from user's watchlist)
+            m_wl_del = re.match(r"^/api/(?:media/(\d+)/status|watchlist/(\d+))$", path)
+            if m_wl_del:
+                if not user:
+                    self.send_error_json("Unauthorized", 401)
+                    return
+                media_id = int(m_wl_del.group(1) or m_wl_del.group(2))
+                cur.execute("DELETE FROM user_media_ratings WHERE user_id = ? AND media_id = ?", (user["id"], media_id))
                 conn.commit()
                 self.send_json({"success": True})
                 return

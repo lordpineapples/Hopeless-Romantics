@@ -1504,6 +1504,11 @@ class HPLRApp {
               ${currentStatus === s.key ? '<span>✓</span>' : ''}
             </button>
           `).join('')}
+          ${currentStatus ? `
+            <button type="button" class="tbw-hover-item" style="color: var(--text-danger); border-top: 1px solid var(--border-subtle); margin-top: 0.2rem; padding-top: 0.45rem;" onclick="event.stopPropagation(); app.removeFromWatchlist(${mediaId})">
+              <span>✕ Remove from List</span>
+            </button>
+          ` : ''}
         </div>
       </div>
     `;
@@ -1969,6 +1974,32 @@ class HPLRApp {
       }
       if (this.currentView === 'rankings') this.loadCatalog();
       if (this.currentView === 'search') this.performGlobalSearch(this.searchQuery);
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async removeFromWatchlist(mediaId, modalStatusFilter = null, modalTitle = null) {
+    if (!this.currentUser) {
+      this.openAuthModal('login');
+      return;
+    }
+    try {
+      await this.request(`/media/${mediaId}/status`, { method: 'DELETE' });
+      this.showToast('Removed from your Watchlist.');
+      const detailModal = document.getElementById('modal-media-detail');
+      if (detailModal && detailModal.open) {
+        this.showMediaDetail(mediaId);
+      }
+      if (this.currentView === 'rankings') this.loadCatalog();
+      if (this.currentView === 'search') this.performGlobalSearch(this.searchQuery);
+      if (this.currentView === 'profile' && this.viewingUsername === this.currentUser.username) {
+        await this.loadProfileWatchlist(this.watchlistStatusFilter || '');
+      }
+      const listModal = document.getElementById('modal-profile-list');
+      if (listModal && listModal.open && modalStatusFilter) {
+        await this.openProfileWatchedModal(this.currentUser.username, modalStatusFilter, modalTitle || '≡ Watched Lists');
+      }
     } catch (err) {
       alert(err.message);
     }
@@ -3827,8 +3858,8 @@ class HPLRApp {
                 <div style="font-weight: 700; color: var(--text-heading); font-size: 0.9rem;">${this.escapeHtml(l.title)}</div>
                 <div style="font-size: 0.74rem; color: var(--text-dim);">${l.is_public ? '◉ Public' : '⚿ Private'} • ${l.items_count || 0} items</div>
               </div>
-              <button class="btn ${l.hasItem ? 'btn-secondary' : 'btn-primary'} btn-sm" onclick="app.toggleMediaInList(${l.id}, ${mediaId}, ${!l.hasItem})">
-                ${l.hasItem ? '✓ Added' : '+ Add'}
+              <button class="btn ${l.hasItem ? 'btn-secondary' : 'btn-primary'} btn-sm" title="${l.hasItem ? 'Remove from this custom list' : 'Add to this custom list'}" onclick="app.toggleMediaInList(${l.id}, ${mediaId}, ${!l.hasItem})">
+                ${l.hasItem ? '✓ Added • Remove' : '+ Add'}
               </button>
             </div>
           `).join('')}
@@ -3864,7 +3895,9 @@ class HPLRApp {
   }
 
   async loadProfileWatchlist(status = '') {
+    this.watchlistStatusFilter = status;
     const container = document.getElementById('profile-tab-content');
+    const isOwnProfile = this.currentUser && this.currentUser.username === this.viewingUsername;
     try {
       const res = await this.request(`/users/${encodeURIComponent(this.viewingUsername)}/watchlist?status=${encodeURIComponent(status)}`);
       const items = res.watchlist || [];
@@ -3901,6 +3934,11 @@ class HPLRApp {
                   <span>${this.escapeHtml(m.type === 'tv' ? 'TV' : 'Movie')}</span>
                 </div>
                 ${m.review_text ? `<p style="font-size: 0.8rem; color: var(--text-muted); font-style: italic;">"${this.escapeHtml(m.review_text.slice(0, 80))}..."</p>` : ''}
+                ${isOwnProfile ? `
+                  <div style="margin-top: 0.65rem;">
+                    <button type="button" class="btn btn-secondary btn-sm" style="width: 100%; color: var(--text-danger);" onclick="event.stopPropagation(); app.removeFromWatchlist(${m.media_id})">✕ Remove from List</button>
+                  </div>
+                ` : ''}
               </div>
             </div>
           `).join('')}
@@ -4007,18 +4045,24 @@ class HPLRApp {
         return;
       }
 
+      const isOwnModal = this.currentUser && this.currentUser.username === username;
+      const safeTitleAttr = this.escapeHtml(modalTitle).replace(/'/g, "\\'");
+
       bodyEl.innerHTML = `
         <div style="display: flex; flex-direction: column; gap: 0.65rem;">
           ${items.map(m => `
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.6rem 0.85rem; background: var(--bg-surface-subtle); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); cursor: pointer;" onclick="app.closeModal('modal-profile-list'); app.showMediaDetail(${m.media_id})">
-              <div style="display: flex; align-items: center; gap: 0.75rem; min-width: 0;">
+              <div style="display: flex; align-items: center; gap: 0.75rem; min-width: 0; flex: 1;">
                 <img src="${this.escapeHtml(m.poster_url)}" style="width: 44px; height: 62px; border-radius: 6px; object-fit: cover; flex-shrink: 0;">
                 <div style="min-width: 0;">
                   <div style="font-weight: 700; color: var(--text-heading); font-size: 0.92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${this.escapeHtml(m.title)}</div>
                   <div style="font-size: 0.76rem; color: var(--text-dim);">${m.release_year} • ${m.type === 'tv' ? 'TV Drama' : 'Movie'} • ${this.formatWatchStatusLabel(m.status)}</div>
                 </div>
               </div>
-              ${m.score > 0 ? `<span class="badge-pill" style="background: rgba(242,22,246,0.12); color: var(--pink-soft); font-weight: 700; flex-shrink: 0;">★︎ ${m.score}/10</span>` : ''}
+              <div style="display: flex; align-items: center; gap: 0.45rem; flex-shrink: 0;">
+                ${m.score > 0 ? `<span class="badge-pill" style="background: rgba(242,22,246,0.12); color: var(--pink-soft); font-weight: 700;">★︎ ${m.score}/10</span>` : ''}
+                ${isOwnModal ? `<button type="button" class="btn btn-secondary btn-sm" style="color: var(--text-danger); padding: 0.25rem 0.55rem;" title="Remove from Watchlist" onclick="event.stopPropagation(); app.removeFromWatchlist(${m.media_id}, '${this.escapeHtml(statusFilter)}', '${safeTitleAttr}')">✕ Remove</button>` : ''}
+              </div>
             </div>
           `).join('')}
         </div>
